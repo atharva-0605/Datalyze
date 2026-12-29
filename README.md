@@ -10,9 +10,11 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.2-047857?style=for-the-badge&logo=typescript&logoColor=white)
 ![ML](https://img.shields.io/badge/ML-scikit--learn%20%E2%80%A2%20SciPy-059669?style=for-the-badge&logo=scikitlearn&logoColor=white)
 ![Groq](https://img.shields.io/badge/AI-Groq%20GPT--OSS%2020B-0D9488?style=for-the-badge)
-![Tests](https://img.shields.io/badge/Tests-56%2F56%20Passed-10B981?style=for-the-badge)
+![Tests](https://img.shields.io/badge/Tests-72%20Passed%20%E2%80%A2%207%2F7%20Deploy-10B981?style=for-the-badge)
 
-**[Features](#key-features)** • **[Screenshots](#application-screenshots)** • **[Architecture](#system-architecture)** • **[Setup](#installation--setup)** • **[Documentation](#documentation)**
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-datalyze--w8g3.onrender.com-059669?style=for-the-badge&logo=render&logoColor=white)](https://datalyze-w8g3.onrender.com)
+
+**[Live Demo](https://datalyze-w8g3.onrender.com)** • **[Features](#key-features)** • **[Screenshots](#application-screenshots)** • **[Architecture](#system-architecture)** • **[Setup](#installation--setup)** • **[Documentation](#documentation)**
 
 </div>
 
@@ -22,7 +24,9 @@
 
 Raw spreadsheets and CSV exports rarely arrive clean enough for trustworthy analysis, while general-purpose AI tools often hallucinate numbers when asked to summarize tabular data directly. **Datalyze AI** is a domain-independent, workspace-isolated analytics platform that combines automated data profiling, non-destructive cleaning, deterministic statistical analytics, machine learning, drift monitoring, and Groq-powered conversational AI—ensuring every number is calculated in Python while external AI handles intent interpretation and grounded explanations only.
 
-> **Scope Notice:** Datalyze AI is a local/staged portfolio engineering project. It is not yet deployed to a public host, and automated checks do not represent certified production compliance or universal model accuracy.
+**Live Application:** [https://datalyze-w8g3.onrender.com](https://datalyze-w8g3.onrender.com) *(hosted on Render Free — initial wake-up may take 50+ seconds after idle)*
+
+> **Scope Notice:** Datalyze AI is deployed as a portfolio engineering application on free-tier infrastructure. Container build, database migrations, production startup, and the liveness endpoint have been verified; full end-to-end production workflow testing is still ongoing, and automated checks do not represent certified compliance or universal model accuracy.
 
 ---
 
@@ -48,9 +52,11 @@ Raw spreadsheets and CSV exports rarely arrive clean enough for trustworthy anal
 | **Backend** | Python `3.12`, FastAPI `0.111`, Uvicorn `0.30`, Pydantic `2.7`, `anyio` `4.14` |
 | **Data & ML** | Pandas `2.2`, NumPy `2.4`, SciPy `1.18`, scikit-learn `1.9` (`KMeans`, `StandardScaler`, `PCA`, `silhouette_score`) |
 | **Generative AI** | Groq Cloud API (`openai/gpt-oss-20b` over HTTPS) via `httpx` |
-| **Database & ORM** | SQLAlchemy `2.0` (async), Alembic `1.20` (`0001–0004`), SQLite (`aiosqlite`, verified locally), PostgreSQL (`asyncpg`, configured; runtime verification pending) |
+| **Database & ORM** | Neon PostgreSQL (production, `asyncpg`), SQLite (`aiosqlite`, local dev), SQLAlchemy `2.0` (async), Alembic `1.20` (`0001–0005`) |
+| **Object Storage** | Supabase Storage (private persistent production bucket), local filesystem (`STORAGE_DIR`, dev) |
+| **Hosting & Container** | Render (single free Docker web service), multi-stage container with Node.js `22` (frontend build) and Python `3.12` (FastAPI runtime + SPA serving) |
 | **Reports & Exports** | WeasyPrint `62.1` (HTML fallback), `openpyxl` `3.1`, `python-pptx` `1.0`, Matplotlib `3.11`, Jinja2 `3.1`, offline HTML |
-| **Security & Messaging** | `python-jose` (`HS256` JWT), `passlib`/`bcrypt`, RBAC, WebSockets (`30s` tickets), Gmail SMTP (`SSL :465` / `STARTTLS :587`) |
+| **Security & Messaging** | `python-jose` (`HS256` JWT), `passlib`/`bcrypt`, RBAC, WebSockets (`30s` tickets), Gmail SMTP (`SSL :465` / `STARTTLS :587`, local dev only) |
 
 ---
 
@@ -87,7 +93,18 @@ Open [docs/architecture/architecture.html](docs/architecture/architecture.html) 
 - **API & Security Boundary** — FastAPI `/api/v1` gateway enforcing JWT auth, 4-role RBAC, workspace isolation, rate limiting, audit redaction, upload guards, and `30s` WebSocket tickets.
 - **Core Application Modules** — Domain-independent services for ingestion, Data Doctor profiling, non-destructive cleaning, widgets, AI orchestration, drift checks, reports, and manual digests.
 - **Deterministic Analytics & ML** — Local Python engines (`Pandas`, `NumPy`, `SciPy`, `scikit-learn`), strict operation allowlisting, and report/export generators.
-- **Persistence & External Services** — SQLite + Alembic (PostgreSQL async ready, unverified at runtime), workspace-isolated `STORAGE_DIR`, scoped Groq Cloud HTTPS calls, and TLS Gmail SMTP.
+- **Persistence & External Services** — Neon PostgreSQL + Alembic (`0001–0005`) in production (SQLite for local dev), private Supabase Storage for persistent objects (`local` in dev), scoped Groq Cloud HTTPS inference, and TLS Gmail SMTP (local development only).
+- **Production Deployment** — Single-service Render Docker deployment built with Node.js `22` (compiled React SPA) and Python `3.12` (FastAPI serving `/api/v1/*`, WebSockets, and static assets from one origin). See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
+
+---
+
+## Production Limitations
+
+- **Cold Starts** — Hosted on Render Free; instances spin down when idle and may take **50 seconds or more** to wake on the first request.
+- **Upload Limit** — Maximum upload file size of **25 MB** per dataset in production.
+- **Workspace Storage Quota** — **50 MB** limit per workspace across datasets, cleaned copies, template clones, and reports/exports.
+- **Global Storage Quota** — **800 MB** application-wide storage cap to stay within Supabase Free tier limits.
+- **Email Digests Disabled** — Outbound SMTP email digests are **intentionally disabled on Render Free** (`SMTP_ENABLED=false`) because free-tier hosting restricts outbound SMTP ports; Gmail SMTP remains supported locally.
 
 ---
 
@@ -95,14 +112,19 @@ Open [docs/architecture/architecture.html](docs/architecture/architecture.html) 
 
 | Verification | Result |
 |---|---|
-| Backend regression suite (single clean sequential run) | **56/56 passed** (`11` test files) |
-| TypeScript compilation (`npx tsc --noEmit`) | **Passed** |
-| Frontend production build (`npm run build`) | **Passed** |
+| Backend regression suite (prior to final deployment corrections) | **72 passed** |
+| Focused final deployment correction tests (`test_phase_6_1_6_deploy.py`) | **7/7 passed** |
+| Linux Docker production build | **Passed** |
+| Neon PostgreSQL Alembic migration (`0001–0005`) | **Passed** |
+| FastAPI production startup (Render) | **Passed** |
+| Production liveness endpoint (`/api/v1/health/live`) | **HTTP 200** |
+| TypeScript compilation (`npx tsc --noEmit`) & Vite build (`npm run build`) | **Passed** |
 | Dependency check (`python -m pip check`) | **Passed** |
-| Backend health endpoint (`/api/v1/health`) | **HTTP 200** |
 | Archify architecture validation | **9/9 passed** |
 
-All tests run against isolated temporary databases and mocked external AI/SMTP calls. See [docs/TESTING_AND_EVALUATION.md](docs/TESTING_AND_EVALUATION.md) for methodology and reproduction commands.
+*Note: Production build, migration, startup, and liveness checks have passed; full end-to-end verification of every workflow on the live hosted instance has not yet been completed.*
+
+Automated tests run against isolated temporary databases and mocked external AI/SMTP calls. See [docs/TESTING_AND_EVALUATION.md](docs/TESTING_AND_EVALUATION.md) for methodology and reproduction commands.
 
 ---
 
@@ -149,6 +171,7 @@ Open the local Vite URL (typically `http://localhost:3000`); `/api` and WebSocke
 | [API Documentation](docs/API_DOCUMENTATION.md) | Endpoints, auth, RBAC, error codes, and WebSocket ticket protocol |
 | [Database Schema](docs/DATABASE_SCHEMA.md) | Tables, foreign keys, workspace isolation, and Alembic migrations |
 | [Setup Guide](docs/SETUP_GUIDE.md) | Local setup, env vars, Groq/SMTP configuration, and troubleshooting |
+| [Deployment Guide](docs/DEPLOYMENT_GUIDE.md) | Render Docker deployment, env checklist, cloud storage, and limits |
 | [User Guide](docs/USER_GUIDE.md) | Step-by-step walkthrough of every screen and role |
 | [Security](docs/SECURITY.md) | Auth, RBAC, upload/path guards, AI boundaries, and known limitations |
 | [Testing & Evaluation](docs/TESTING_AND_EVALUATION.md) | Regression suite, evaluation methods, and verification commands |
