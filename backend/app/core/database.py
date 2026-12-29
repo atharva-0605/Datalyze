@@ -5,14 +5,27 @@ from app.core.config import settings
 
 logger = logging.getLogger("app.core.database")
 
-# Setup engine with fallback capability
-connect_args = {}
-database_url = settings.DATABASE_URL
-if database_url.startswith("sqlite://"):
-    database_url = database_url.replace("sqlite://", "sqlite+aiosqlite://")
 
-if "sqlite" in database_url:
-    connect_args = {"check_same_thread": False}
+def normalize_database_url(raw_url: str) -> str:
+    """
+    Normalizes supported SQLite and PostgreSQL URLs to async SQLAlchemy driver dialects.
+    Raises RuntimeError if the URL is empty or unsupported.
+    """
+    url = (raw_url or "").strip()
+    if not url:
+        raise RuntimeError("DATABASE_URL is not configured. Refusing to start without an explicit database.")
+
+    if url.startswith("postgres://"):
+        return "postgresql+asyncpg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + url[len("postgresql://"):]
+    if url.startswith("sqlite://") and not url.startswith("sqlite+aiosqlite://"):
+        return "sqlite+aiosqlite://" + url[len("sqlite://"):]
+    return url
+
+
+database_url = normalize_database_url(settings.DATABASE_URL)
+connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
 
 try:
     engine = create_async_engine(
@@ -22,14 +35,8 @@ try:
         echo=False,
     )
 except Exception as e:
-    logger.error(f"Error creating DB engine for {database_url}: {e}. Falling back to SQLite.")
-    fallback_url = "sqlite+aiosqlite:///./datalyze_fallback.db"
-    engine = create_async_engine(
-        fallback_url,
-        connect_args={"check_same_thread": False},
-        pool_pre_ping=True,
-        echo=False,
-    )
+    logger.critical(f"Failed to initialize database engine for configured DATABASE_URL: {e}")
+    raise RuntimeError(f"Database initialization failed: {e}") from e
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,

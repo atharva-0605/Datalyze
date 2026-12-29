@@ -1,7 +1,7 @@
 import os
 import logging
 from datetime import datetime
-from jinja2 import Template
+from jinja2 import Environment, select_autoescape
 from app.core.config import settings
 
 logger = logging.getLogger("app.services.report_engine")
@@ -251,7 +251,8 @@ class ReportEngineService:
         custom_notes: str = None
     ) -> str:
         """Renders parameters into the HTML data audit report template."""
-        template = Template(self.DEFAULT_HTML_TEMPLATE)
+        env = Environment(autoescape=select_autoescape(["html", "xml"]))
+        template = env.from_string(self.DEFAULT_HTML_TEMPLATE)
         
         render_context = {
             "title": title,

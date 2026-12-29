@@ -13,9 +13,16 @@ interface VisualDiffProps {
   originalScore: number;
   healedScore: number;
   filename: string;
+  healedFilename?: string;
+  rowsBefore?: number;
+  rowsAfter?: number;
+  missingBefore?: number;
+  missingAfter?: number;
   duplicatesRemoved: number;
+  whitespaceTrimmed?: number;
   columnsImputed: Record<string, { count: number; strategy: string; value: any }>;
   typesCoerced: string[];
+  unresolvedIssues?: string[];
   columnsDiff: Record<string, ColumnDiff>;
 }
 
@@ -23,9 +30,16 @@ export const VisualDiff = ({
   originalScore,
   healedScore,
   filename,
+  healedFilename,
+  rowsBefore,
+  rowsAfter,
+  missingBefore,
+  missingAfter,
   duplicatesRemoved,
+  whitespaceTrimmed = 0,
   columnsImputed,
   typesCoerced,
+  unresolvedIssues = [],
   columnsDiff
 }: VisualDiffProps) => {
   return (
@@ -54,13 +68,19 @@ export const VisualDiff = ({
             <CheckCircle className="h-6 w-6 text-emerald-500" />
           </div>
           <p className="text-xs font-bold uppercase tracking-wider text-emerald-600">Auto-Healed Quality Status</p>
-          <h4 className="text-md font-bold text-slate-850 mt-1 truncate">healed_{filename}</h4>
+          <h4 className="text-md font-bold text-slate-850 mt-1 truncate">{healedFilename || `healed_${filename}`}</h4>
           <div className="mt-4 flex items-baseline space-x-3">
             <span className="text-4xl font-black text-emerald-700">{healedScore}</span>
             <span className="text-xs text-slate-450">/ 100 Health Score</span>
           </div>
-          <div className="mt-4 bg-emerald-50 text-emerald-755 text-xs px-3 py-1.5 rounded border border-emerald-100 inline-block font-bold">
-            Automated cleaning and optimization complete.
+          <div className={`mt-4 text-xs px-3 py-1.5 rounded border inline-block font-bold ${
+            unresolvedIssues.length === 0 && healedScore >= 100
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-100'
+              : 'bg-amber-50 text-amber-700 border-amber-100'
+          }`}>
+            {unresolvedIssues.length === 0 && healedScore >= 100
+              ? 'No completeness, uniqueness, or schema-type issues remain. Informational outliers and negative values are preserved.'
+              : 'Cleaned copy created; review remaining issues below.'}
           </div>
         </div>
       </div>
@@ -72,24 +92,38 @@ export const VisualDiff = ({
           <span>AI Data Doctor Operations Applied</span>
         </h3>
         
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
           <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
-            <p className="text-[10px] text-slate-450 font-bold uppercase tracking-wider">Duplicates Cleared</p>
-            <p className="text-xl font-black text-slate-800 mt-1">{duplicatesRemoved} rows</p>
-          </div>
-          <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
-            <p className="text-[10px] text-slate-450 font-bold uppercase tracking-wider">Missing Imputations</p>
-            <p className="text-xl font-black text-brand-teal mt-1">
-              {Object.keys(columnsImputed).length} columns
+            <p className="text-[10px] text-slate-450 font-bold uppercase tracking-wider">Rows (Before → After)</p>
+            <p className="text-lg font-black text-slate-800 mt-1">
+              {rowsBefore !== undefined && rowsAfter !== undefined ? `${rowsBefore} → ${rowsAfter}` : '—'}
             </p>
           </div>
           <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
-            <p className="text-[10px] text-slate-450 font-bold uppercase tracking-wider">Data Types Coerced</p>
-            <p className="text-xl font-black text-emerald-600 mt-1">
-              {typesCoerced.length} columns
+            <p className="text-[10px] text-slate-450 font-bold uppercase tracking-wider">Missing Cells</p>
+            <p className="text-lg font-black text-brand-teal mt-1">
+              {missingBefore !== undefined && missingAfter !== undefined ? `${missingBefore} → ${missingAfter}` : `${Object.keys(columnsImputed).length} cols`}
+            </p>
+          </div>
+          <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
+            <p className="text-[10px] text-slate-450 font-bold uppercase tracking-wider">Duplicates Removed</p>
+            <p className="text-lg font-black text-slate-800 mt-1">{duplicatesRemoved} rows</p>
+          </div>
+          <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
+            <p className="text-[10px] text-slate-450 font-bold uppercase tracking-wider">Whitespace / Types</p>
+            <p className="text-lg font-black text-emerald-600 mt-1">
+              {whitespaceTrimmed} / {typesCoerced.length}
             </p>
           </div>
         </div>
+        {unresolvedIssues.length > 0 && (
+          <div className="mt-4 bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-800 space-y-1">
+            <p className="font-bold">Unresolved Issues</p>
+            <ul className="list-disc pl-4 space-y-0.5">
+              {unresolvedIssues.map((issue, i) => <li key={i}>{issue}</li>)}
+            </ul>
+          </div>
+        )}
 
         {/* Detailed Action bulletins */}
         <div className="mt-5 space-y-2 border-t border-slate-200 pt-4 text-xs text-slate-600">
@@ -114,7 +148,7 @@ export const VisualDiff = ({
             <p key={col} className="flex items-center space-x-2">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
               <span>
-                Coerced column <strong>'{col}'</strong> schema mapping type to numeric values.
+                Coerced data type for column <strong>'{col}'</strong> during cleaning.
               </span>
             </p>
           ))}
@@ -177,14 +211,32 @@ export const VisualDiff = ({
                         <span className="px-2 py-0.5 rounded text-[10px] bg-slate-100 text-slate-650 font-mono">
                           {diff.healedType}
                         </span>
-                        <span className="text-emerald-600 text-[10px] font-bold flex items-center space-x-1">
-                          <CheckCircle className="h-3 w-3" />
-                          <span>Healed</span>
-                        </span>
+                        {diff.healedMissing === 0 && diff.healedMismatch === 0 ? (
+                          hasIssues || typesCoerced.includes(colName) || diff.originalType !== diff.healedType ? (
+                            <span className="text-emerald-600 text-[10px] font-bold flex items-center space-x-1">
+                              <CheckCircle className="h-3 w-3" />
+                              <span>Healed</span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-500 text-[10px] font-bold flex items-center space-x-1">
+                              <CheckCircle className="h-3 w-3 text-slate-400" />
+                              <span>Unchanged</span>
+                            </span>
+                          )
+                        ) : diff.healedMissing < 0 || diff.healedMismatch < 0 ? (
+                          <span className="text-slate-500 text-[10px] font-bold flex items-center space-x-1">
+                            <span>Profile Unavailable</span>
+                          </span>
+                        ) : (
+                          <span className="text-amber-600 text-[10px] font-bold flex items-center space-x-1">
+                            <AlertTriangle className="h-3 w-3" />
+                            <span>Remaining Issues</span>
+                          </span>
+                        )}
                       </div>
                       <div className="text-[10px] space-y-0.5 text-slate-500">
-                        <span>Missing Count: 0</span>
-                        <span className="block">Mismatches: 0</span>
+                        <span>Missing Count: {diff.healedMissing >= 0 ? diff.healedMissing : '—'}</span>
+                        <span className="block">Mismatches: {diff.healedMismatch >= 0 ? diff.healedMismatch : '—'}</span>
                       </div>
                     </td>
                   </tr>

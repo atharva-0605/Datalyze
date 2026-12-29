@@ -12,6 +12,13 @@ class WidgetBase(BaseModel):
     showGrid: Optional[bool] = True
     smooth: Optional[bool] = False
     colorPalette: Optional[str] = "blue"
+    dataset_uuid: Optional[str] = None
+    filters_json: Optional[str] = None
+    position_x: Optional[int] = None
+    position_y: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    layout_order: Optional[int] = 0
 
 class WidgetCreate(WidgetBase):
     pass
@@ -27,6 +34,13 @@ class WidgetUpdate(BaseModel):
     showGrid: Optional[bool] = None
     smooth: Optional[bool] = None
     colorPalette: Optional[str] = None
+    dataset_uuid: Optional[str] = None
+    filters_json: Optional[str] = None
+    position_x: Optional[int] = None
+    position_y: Optional[int] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    layout_order: Optional[int] = None
 
 class WidgetRead(WidgetBase):
     id: int

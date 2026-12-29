@@ -1,208 +1,220 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Database, Mail, Lock, User, Briefcase, ArrowRight, Loader2, AlertCircle } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Building2, Eye, EyeOff, Lock, Mail } from 'lucide-react';
+import { AlertBanner, BrandLogo, Button, Card } from '../components/ui';
 
-export const AuthView: React.FC = () => {
+interface AuthViewProps {
+  initialMode?: 'login' | 'register';
+}
+
+export const AuthView: React.FC<AuthViewProps> = ({ initialMode = 'login' }) => {
   const { login, register, error, clearError } = useAuth();
   const navigate = useNavigate();
 
-  const [isLogin, setIsLogin] = useState(true);
+  const [isLogin, setIsLogin] = useState(initialMode === 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [workspaceName, setWorkspaceName] = useState('');
-  const [role, setRole] = useState('analyst');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIsLogin(initialMode === 'login');
+    setValidationError(null);
+    clearError();
+  }, [initialMode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setValidationError(null);
     clearError();
 
-    if (!email || !password) {
-      setValidationError('Please fill in all required credentials.');
+    if (!email.trim() || !password) {
+      setValidationError('Please enter both your email address and password.');
       return;
     }
 
-    if (password.length < 6) {
-      setValidationError('Password must contain at least 6 characters.');
+    if (password.length < 8) {
+      setValidationError('Password must contain at least 8 characters.');
       return;
     }
 
     setIsSubmitting(true);
     try {
       if (isLogin) {
-        await login(email, password);
+        await login(email.trim(), password);
+        navigate('/dashboard');
       } else {
-        await register(email, password, workspaceName || undefined, role);
+        await register(email.trim(), password, workspaceName.trim() || undefined);
+        navigate('/guide');
       }
-      navigate('/guide');
-    } catch (err) {
-      // API validation errors are managed and updated by AuthContext state
+    } catch {
+      // API errors are managed by AuthContext
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleTabChange = (loginTab: boolean) => {
-    setIsLogin(loginTab);
+  const switchMode = (loginMode: boolean) => {
+    setIsLogin(loginMode);
     setValidationError(null);
     clearError();
+    navigate(loginMode ? '/login' : '/register', { replace: true });
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center animated-mesh-bg px-4 py-12 sm:px-6 lg:px-8">
-      <div className="max-w-md w-full space-y-8 glass-card p-8 rounded-2xl border border-brand-border">
-        {/* Branding header */}
-        <div className="text-center">
-          <div className="mx-auto h-12 w-12 rounded-xl bg-slate-950/60 border border-brand-border flex items-center justify-center">
-            <Database className="h-7 w-7 text-brand-teal" />
-          </div>
-          <h2 className="mt-6 text-3xl font-extrabold text-white tracking-tight">Datalyze AI</h2>
-          <p className="mt-2 text-xs text-slate-400">
-            {isLogin ? 'Intelligent data diagnostics & profiling' : 'Register a multi-tenant client workspace'}
-          </p>
-        </div>
+    <div className="min-h-screen animated-mesh-bg flex flex-col">
+      <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+        <Link to="/" aria-label="Back to Datalyze AI home">
+          <BrandLogo />
+        </Link>
+        <Link
+          to="/"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#64748B] hover:text-[#0F172A] transition-colors"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>Back to Home</span>
+        </Link>
+      </div>
 
-        {/* Login/Signup Tabs */}
-        <div className="grid grid-cols-2 p-1 bg-slate-950/60 rounded-lg border border-brand-border/40">
-          <button
-            onClick={() => handleTabChange(true)}
-            className={`py-2 text-xs font-semibold rounded-md transition-all ${
-              isLogin ? 'bg-brand-teal text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
-            }`}
+      <div className="flex-1 flex items-center justify-center px-4 py-8">
+        <Card className="w-full max-w-md p-6 sm:p-8 space-y-6 shadow-card-hover">
+          <div className="text-center space-y-1.5">
+            <h1 className="text-2xl font-bold text-[#0F172A] tracking-tight">
+              {isLogin ? 'Welcome back' : 'Create your workspace'}
+            </h1>
+            <p className="text-xs text-[#64748B]">
+              {isLogin
+                ? 'Sign in to access your isolated analytics workspace.'
+                : 'Register an account to automatically provision a private workspace as Owner.'}
+            </p>
+          </div>
+
+          <div
+            className="grid grid-cols-2 p-1 bg-[#F1F5F9] rounded-lg border border-[#E2E8F0]"
+            role="tablist"
+            aria-label="Authentication mode"
           >
-            Sign In
-          </button>
-          <button
-            onClick={() => handleTabChange(false)}
-            className={`py-2 text-xs font-semibold rounded-md transition-all ${
-              !isLogin ? 'bg-brand-teal text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Register Workspace
-          </button>
-        </div>
-
-        {/* Toast Error Bulletin */}
-        {(validationError || error) && (
-          <div className="bg-brand-rose/10 border border-brand-rose/30 rounded-lg p-3.5 flex items-start space-x-3 text-xs text-brand-rose animate-pulse">
-            <AlertCircle className="h-5 w-5 flex-shrink-0 mt-0.5" />
-            <span>{validationError || error}</span>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isLogin}
+              onClick={() => switchMode(true)}
+              className={`py-2 text-xs font-semibold rounded-md transition-all ${
+                isLogin
+                  ? 'bg-white text-[#059669] shadow-sm'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isLogin}
+              onClick={() => switchMode(false)}
+              className={`py-2 text-xs font-semibold rounded-md transition-all ${
+                !isLogin
+                  ? 'bg-white text-[#059669] shadow-sm'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              Create Account
+            </button>
           </div>
-        )}
 
-        {/* Input credentials Form */}
-        <form className="mt-8 space-y-5" onSubmit={handleSubmit}>
-          {/* Email address */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-400" htmlFor="email">
-              Email Address
-            </label>
-            <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                <Mail className="h-4.5 w-4.5 text-slate-500" />
+          {(validationError || error) && (
+            <AlertBanner tone="error" message={validationError || error || ''} />
+          )}
+
+          <form className="space-y-4" onSubmit={handleSubmit} noValidate>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-[#334155] block" htmlFor="auth-email">
+                Email Address
+              </label>
+              <div className="relative">
+                <Mail className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="auth-email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@company.com"
+                  autoComplete="email"
+                  className="w-full pl-9 pr-3 py-2.5 bg-white border border-[#CBD5E1] rounded-lg text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#059669] focus:ring-2 focus:ring-[#059669]/20 transition-all"
+                />
               </div>
-              <input
-                id="email"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@company.com"
-                autoComplete="off"
-                className="block w-full pl-10 pr-3 py-2.5 bg-slate-950/40 border border-brand-border rounded-lg text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-brand-teal focus:ring-1 focus:ring-brand-teal transition-all"
-              />
             </div>
-          </div>
 
-          {/* Password */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-400" htmlFor="password">
-              Password
-            </label>
-            <div className="relative">
-              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                <Lock className="h-4.5 w-4.5 text-slate-500" />
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-[#334155] block" htmlFor="auth-password">
+                Password
+              </label>
+              <div className="relative">
+                <Lock className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 8 characters"
+                  autoComplete={isLogin ? 'current-password' : 'new-password'}
+                  className="w-full pl-9 pr-10 py-2.5 bg-white border border-[#CBD5E1] rounded-lg text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#059669] focus:ring-2 focus:ring-[#059669]/20 transition-all"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] hover:text-[#0F172A] rounded"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
-              <input
-                id="password"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                autoComplete="new-password"
-                className="block w-full pl-10 pr-3 py-2.5 bg-slate-950/40 border border-brand-border rounded-lg text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-brand-teal focus:ring-1 focus:ring-brand-teal transition-all"
-              />
             </div>
-          </div>
 
-          {/* Registration specific fields */}
-          {!isLogin && (
-            <>
-              {/* Workspace name */}
+            {!isLogin && (
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-400" htmlFor="workspaceName">
-                  Workspace Name (Optional)
+                <label className="text-xs font-semibold text-[#334155] block" htmlFor="auth-workspace">
+                  Workspace Name <span className="font-normal text-[#94A3B8]">(optional)</span>
                 </label>
                 <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                    <User className="h-4.5 w-4.5 text-slate-500" />
-                  </div>
+                  <Building2 className="h-4 w-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
-                    id="workspaceName"
+                    id="auth-workspace"
                     type="text"
                     value={workspaceName}
                     onChange={(e) => setWorkspaceName(e.target.value)}
-                    placeholder="Acme Analytics"
-                    className="block w-full pl-10 pr-3 py-2.5 bg-slate-950/40 border border-brand-border rounded-lg text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-brand-teal focus:ring-1 focus:ring-brand-teal transition-all"
+                    placeholder="My Analytics Workspace"
+                    className="w-full pl-9 pr-3 py-2.5 bg-white border border-[#CBD5E1] rounded-lg text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#059669] focus:ring-2 focus:ring-[#059669]/20 transition-all"
                   />
                 </div>
               </div>
-
-              {/* Security Roles */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-400" htmlFor="role">
-                  Tenant Role
-                </label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                    <Briefcase className="h-4.5 w-4.5 text-slate-500" />
-                  </div>
-                  <select
-                    id="role"
-                    value={role}
-                    onChange={(e) => setRole(e.target.value)}
-                    className="block w-full pl-10 pr-3 py-2.5 bg-slate-950/40 border border-brand-border rounded-lg text-xs text-slate-300 focus:outline-none focus:border-brand-teal focus:ring-1 focus:ring-brand-teal transition-all"
-                  >
-                    <option value="analyst" className="bg-brand-bg text-white">Analyst (Upload / View)</option>
-                    <option value="manager" className="bg-brand-bg text-white">Manager (Run Healing)</option>
-                    <option value="admin" className="bg-brand-bg text-white">Administrator (Full Control)</option>
-                  </select>
-                </div>
-              </div>
-            </>
-          )}
-
-          {/* Submit button */}
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="w-full flex items-center justify-center space-x-2 py-3 px-4 bg-brand-teal hover:bg-brand-teal/90 disabled:bg-brand-teal/60 text-white font-medium text-xs rounded-lg shadow-glow focus:outline-none transition-all duration-200"
-          >
-            {isSubmitting ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <>
-                <span>{isLogin ? 'Sign In' : 'Provisions Account'}</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </>
             )}
-          </button>
-        </form>
+
+            <Button type="submit" loading={isSubmitting} className="w-full py-2.5">
+              <span>{isLogin ? 'Sign In' : 'Create Account'}</span>
+              {!isSubmitting && <ArrowRight className="h-4 w-4" />}
+            </Button>
+          </form>
+
+          <p className="text-center text-xs text-[#64748B] pt-1">
+            {isLogin ? "Don't have an account? " : 'Already have an account? '}
+            <button
+              type="button"
+              onClick={() => switchMode(!isLogin)}
+              className="font-semibold text-[#059669] hover:text-[#047857] hover:underline"
+            >
+              {isLogin ? 'Create one' : 'Sign in'}
+            </button>
+          </p>
+        </Card>
       </div>
     </div>
   );
 };
+
+export default AuthView;

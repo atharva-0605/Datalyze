@@ -34,10 +34,17 @@ class Dataset(Base):
         ForeignKey("users.id", ondelete="SET NULL"), 
         nullable=True
     )
+    template_id: Mapped[int | None] = mapped_column(
+        ForeignKey("templates.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True
+    )
+    template_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
+        index=True,
     )
     
     # Relationships

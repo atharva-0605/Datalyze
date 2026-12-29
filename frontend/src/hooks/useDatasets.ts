@@ -14,6 +14,14 @@ export interface Dataset {
   health_score: number | null;
   health_report: {
     health_score: number;
+    score_breakdown?: {
+      completeness_score: number;
+      completeness_weight: number;
+      uniqueness_score: number;
+      uniqueness_weight: number;
+      consistency_score: number;
+      consistency_weight: number;
+    };
     summary: {
       total_rows: number;
       total_columns: number;
@@ -22,6 +30,7 @@ export interface Dataset {
       missing_percentage: number;
       duplicate_rows: number;
       duplicate_percentage: number;
+      mismatch_cells?: number;
     };
     columns: Record<string, {
       type: string;
@@ -29,13 +38,45 @@ export interface Dataset {
       missing_count: number;
       missing_percentage: number;
       mismatch_count: number;
+      unique_count?: number;
+      is_constant?: boolean;
+      negative_count?: number;
+      outliers?: { count: number; percentage: number; lower_bound: number; upper_bound: number };
     }>;
+    anomalies?: Array<{
+      id: string;
+      column: string;
+      kind: string;
+      count: number;
+      percentage: number;
+      severity: string;
+      message: string;
+    }>;
+    ingestion_meta?: {
+      format?: string;
+      encoding?: string | null;
+      delimiter?: string | null;
+      available_sheets?: string[];
+      selected_sheet?: string | null;
+      warnings?: string[];
+    };
+    original_dataset_uuid?: string;
     suggested_actions: string[];
   } | null;
   workspace_id: number;
   uploaded_by_id: number | null;
   created_at: string;
-  template_key?: string;
+  template_id?: number | null;
+  template_key?: string | null;
+}
+
+export interface HealOptions {
+  drop_duplicates?: boolean;
+  fill_missing?: boolean;
+  trim_whitespace?: boolean;
+  coerce_types?: boolean;
+  numeric_strategy?: 'median' | 'mean';
+  categorical_strategy?: 'mode' | 'placeholder';
 }
 
 export interface HealResponse {
@@ -43,15 +84,29 @@ export interface HealResponse {
   original_health_score: number;
   new_health_score: number;
   changes_made: {
+    rows_before?: number;
+    rows_after?: number;
+    missing_before?: number;
+    missing_after?: number;
     duplicates_removed: number;
+    whitespace_trimmed_cells?: number;
     columns_imputed: Record<string, {
       count: number;
       strategy: string;
       value: any;
     }>;
     types_coerced: string[];
+    unresolved_issues?: string[];
   };
   healed_filename: string;
+  healed_profile?: Dataset['health_report'];
+}
+
+export interface DatasetRecordsResult {
+  records: Record<string, any>[];
+  totalRows: number;
+  returnedRows: number;
+  isTruncated: boolean;
 }
 
 export const useDatasets = () => {
@@ -77,12 +132,8 @@ export const useDatasets = () => {
       const response = await axios.get<Dataset[]>('/api/v1/datasets/', {
         headers: getHeaders()
       });
-      const enriched = response.data.map(d => ({
-        ...d,
-        template_key: localStorage.getItem(`dataset_template_${d.uuid}`) || 'productivity_time'
-      }));
-      setDatasets(enriched);
-      return enriched;
+      setDatasets(response.data);
+      return response.data;
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Failed to fetch datasets');
       throw err;
@@ -99,11 +150,7 @@ export const useDatasets = () => {
       const response = await axios.get<Dataset>(`/api/v1/datasets/${uuid}`, {
         headers: getHeaders()
       });
-      const enriched = {
-        ...response.data,
-        template_key: localStorage.getItem(`dataset_template_${response.data.uuid}`) || 'productivity_time'
-      };
-      return enriched;
+      return response.data;
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Failed to load dataset details');
       throw err;
@@ -112,7 +159,16 @@ export const useDatasets = () => {
     }
   }, [activeWorkspaceId, getHeaders]);
 
-  const uploadDataset = useCallback(async (file: File, dropDuplicates: boolean = false, fillMissing: boolean = false, mappings?: string, templateId?: number) => {
+  const uploadDataset = useCallback(async (
+    file: File,
+    dropDuplicates: boolean = false,
+    fillMissing: boolean = false,
+    mappings?: string,
+    templateId?: number,
+    templateKey?: string,
+    trimWhitespace: boolean = false,
+    sheetName?: string,
+  ) => {
     if (!activeWorkspaceId) throw new Error("No active workspace selected");
     setLoading(true);
     setError(null);
@@ -126,10 +182,16 @@ export const useDatasets = () => {
     if (templateId) {
       formData.append('template_id', String(templateId));
     }
+    if (templateKey) {
+      formData.append('template_key', templateKey);
+    }
+    if (sheetName) {
+      formData.append('sheet_name', sheetName);
+    }
 
     try {
       const response = await axios.post<Dataset>(
-        `/api/v1/datasets/upload?drop_duplicates=${dropDuplicates}&fill_missing=${fillMissing}`, 
+        `/api/v1/datasets/upload?drop_duplicates=${dropDuplicates}&fill_missing=${fillMissing}&trim_whitespace=${trimWhitespace}`, 
         formData, 
         {
           headers: {
@@ -156,14 +218,14 @@ export const useDatasets = () => {
     }
   }, [activeWorkspaceId, fetchDatasets, getHeaders]);
 
-  const healDataset = useCallback(async (uuid: string) => {
+  const healDataset = useCallback(async (uuid: string, options?: HealOptions) => {
     if (!activeWorkspaceId) throw new Error("No active workspace selected");
     setLoading(true);
     setError(null);
     try {
       const response = await axios.post<HealResponse>(
-        `/api/v1/datasets/${uuid}/heal`, 
-        null, 
+        `/api/v1/datasets/${uuid}/heal`,
+        options || {},
         {
           headers: getHeaders()
         }
@@ -252,15 +314,30 @@ export const useDatasets = () => {
     }
   }, [activeWorkspaceId, getHeaders]);
 
-  const getDatasetRecords = useCallback(async (uuid: string): Promise<Record<string, any>[]> => {
+  const getDatasetRecords = useCallback(async (uuid: string, limit?: number): Promise<Record<string, any>[]> => {
+    const result = await getDatasetRecordsWithMeta(uuid, limit);
+    return result.records;
+  }, [activeWorkspaceId, getHeaders]);
+
+  const getDatasetRecordsWithMeta = useCallback(async (uuid: string, limit?: number): Promise<DatasetRecordsResult> => {
     if (!activeWorkspaceId) throw new Error("No active workspace selected");
     setLoading(true);
     setError(null);
     try {
       const response = await axios.get<Record<string, any>[]>(`/api/v1/datasets/${uuid}/records`, {
+        params: limit ? { limit } : undefined,
         headers: getHeaders()
       });
-      return response.data;
+      const records = response.data;
+      const totalHeader = parseInt(String(response.headers['x-total-rows'] ?? records.length), 10);
+      const returnedHeader = parseInt(String(response.headers['x-returned-rows'] ?? records.length), 10);
+      const isTruncated = String(response.headers['x-is-truncated'] ?? 'false').toLowerCase() === 'true';
+      return {
+        records,
+        totalRows: Number.isNaN(totalHeader) ? records.length : totalHeader,
+        returnedRows: Number.isNaN(returnedHeader) ? records.length : returnedHeader,
+        isTruncated,
+      };
     } catch (err: any) {
       setError(err.response?.data?.detail || 'Failed to load dataset records');
       throw err;
@@ -278,9 +355,8 @@ export const useDatasets = () => {
         responseType: 'blob',
         headers: getHeaders()
       });
-      const blob = new Blob([response.data], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      });
+      const contentType = String(response.headers['content-type'] || 'application/octet-stream');
+      const blob = new Blob([response.data], { type: contentType });
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = downloadUrl;
@@ -291,6 +367,33 @@ export const useDatasets = () => {
       window.URL.revokeObjectURL(downloadUrl);
     } catch (err: any) {
       setError('Failed to download healed dataset spreadsheet');
+      throw err;
+    } finally {
+      setLoading(false);
+    }
+  }, [activeWorkspaceId, getHeaders]);
+
+  const downloadDatasetFile = useCallback(async (datasetId: string, filename: string): Promise<void> => {
+    if (!activeWorkspaceId) throw new Error("No active workspace selected");
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await axios.get(`/api/v1/datasets/${datasetId}/download`, {
+        responseType: 'blob',
+        headers: getHeaders()
+      });
+      const contentType = String(response.headers['content-type'] || 'application/octet-stream');
+      const blob = new Blob([response.data], { type: contentType });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err: any) {
+      setError('Failed to download dataset file');
       throw err;
     } finally {
       setLoading(false);
@@ -310,7 +413,9 @@ export const useDatasets = () => {
     getAiSummary,
     submitNlpQuery,
     getDatasetRecords,
+    getDatasetRecordsWithMeta,
     downloadHealedDataset,
+    downloadDatasetFile,
   };
 };
 

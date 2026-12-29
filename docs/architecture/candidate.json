@@ -1,0 +1,341 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Datalyze AI — Overall System Architecture",
+    "subtitle": "Domain-Independent Analytics, Data Quality, Machine Learning & Grounded AI Platform",
+    "output": "docs/architecture/architecture.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": { "label": "Frontend" },
+        "security": { "label": "Security" },
+        "backend": { "label": "API & Engines" },
+        "messagebus": { "label": "WebSocket" },
+        "database": { "label": "DB & Storage" },
+        "cloud": { "label": "Groq AI" },
+        "external": { "label": "Actors & SMTP" }
+      }
+    },
+    "views": [
+      {
+        "id": "upload_clean",
+        "label": "Upload & Clean",
+        "focus": ["user_actor", "analytics_spa", "upload_guard", "fastapi_api", "ingestion_doctor", "cleaning_diff", "file_storage", "sqlite_pg"],
+        "note": "CSV, XLSX, XLS, and JSON files are validated, profiled for quality (45/25/30), and stored separately from cleaned copies."
+      },
+      {
+        "id": "analytics_ml",
+        "label": "Analytics & ML",
+        "focus": ["analytics_spa", "fastapi_api", "dashboard_widgets", "pandas_engine", "ml_stats_engine", "sqlite_pg"],
+        "note": "Deterministic full-dataset KPIs, grouped stats, correlations, chronological forecasting, and scaled K-Means clustering."
+      },
+      {
+        "id": "ai_analyst",
+        "label": "Grounded AI Analyst",
+        "focus": ["analytics_spa", "fastapi_api", "copilot_insights", "query_validator", "groq_cloud", "pandas_engine", "sqlite_pg"],
+        "note": "Groq receives scoped analytics context to interpret questions; backend allowlist executes every calculation with zero arbitrary SQL."
+      },
+      {
+        "id": "drift_reports",
+        "label": "Drift, Reports & Digest",
+        "focus": ["templates_settings_ui", "fastapi_api", "drift_reports_svc", "ml_stats_engine", "export_engines", "gmail_smtp", "file_storage"],
+        "note": "KS and Chi-square/TVD drift checks, PDF/HTML/XLSX/PPTX/offline BI exports, and manually triggered Gmail SMTP digests."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "user_actor",
+      "type": "external",
+      "icon": "person",
+      "label": "Workspace User",
+      "sublabel": "Owner · Admin · Analyst · Viewer",
+      "tag": "Browser Client",
+      "pos": [40, 118],
+      "size": [190, 66]
+    },
+    {
+      "id": "landing_auth_ui",
+      "type": "frontend",
+      "brand": "react",
+      "label": "Landing & Onboarding",
+      "sublabel": "Landing · Auth · User Guide",
+      "tag": "Register → Guide",
+      "pos": [40, 232],
+      "size": [190, 72]
+    },
+    {
+      "id": "templates_settings_ui",
+      "type": "frontend",
+      "brand": "typescript",
+      "label": "Reports, Templates & UI",
+      "sublabel": "Insights · Samples · Digest · Team",
+      "tag": "Tailwind · TS",
+      "pos": [40, 352],
+      "size": [190, 74]
+    },
+    {
+      "id": "analytics_spa",
+      "type": "frontend",
+      "brand": "react",
+      "label": "Analytics Workspace",
+      "sublabel": "Dashboard · Upload · Drift · AI",
+      "tag": "Vite · Recharts",
+      "pos": [40, 474],
+      "size": [190, 86]
+    },
+
+    {
+      "id": "auth_rbac",
+      "type": "security",
+      "label": "Auth, RBAC & Isolation",
+      "sublabel": "JWT HS256 · 4 Roles · Invites",
+      "tag": "Deny-by-Default",
+      "pos": [326, 118],
+      "size": [196, 76]
+    },
+    {
+      "id": "fastapi_api",
+      "type": "backend",
+      "brand": "fastapi",
+      "label": "FastAPI REST API",
+      "sublabel": "Pydantic · Rate Limit · Audit",
+      "tag": "/api/v1 · CORS",
+      "pos": [326, 250],
+      "size": [196, 88]
+    },
+    {
+      "id": "upload_guard",
+      "type": "security",
+      "label": "Upload & Path Guard",
+      "sublabel": "Ext · Magic Bytes · Size Cap",
+      "tag": "Traversal-Safe",
+      "pos": [326, 422],
+      "size": [196, 74]
+    },
+    {
+      "id": "ws_gateway",
+      "type": "messagebus",
+      "label": "WebSocket Gateway",
+      "sublabel": "30s Single-Use Ticket Auth",
+      "tag": "Canvas Events",
+      "pos": [326, 540],
+      "size": [196, 74]
+    },
+
+    {
+      "id": "dashboard_widgets",
+      "type": "backend",
+      "label": "Dashboards & Widgets",
+      "sublabel": "KPIs · Filters · Sample Clones",
+      "tag": "Schema-Driven",
+      "pos": [622, 118],
+      "size": [202, 76]
+    },
+    {
+      "id": "drift_reports_svc",
+      "type": "backend",
+      "label": "Drift, Reports & Digest",
+      "sublabel": "Baseline Check · Manual Email",
+      "tag": "Auth-Only Export",
+      "pos": [622, 238],
+      "size": [202, 78]
+    },
+    {
+      "id": "copilot_insights",
+      "type": "backend",
+      "label": "AI Analyst & Insights",
+      "sublabel": "Chat Context · Narratives",
+      "tag": "Clarify Ambiguity",
+      "pos": [622, 358],
+      "size": [202, 74]
+    },
+    {
+      "id": "ingestion_doctor",
+      "type": "backend",
+      "label": "Upload & Data Doctor",
+      "sublabel": "CSV · XLSX · XLS · JSON · Schema",
+      "tag": "Quality 45/25/30",
+      "pos": [622, 474],
+      "size": [202, 76]
+    },
+    {
+      "id": "cleaning_diff",
+      "type": "backend",
+      "label": "Cleaning & Diff Engine",
+      "sublabel": "Dedupe · Impute · Before/After",
+      "tag": "Original Preserved",
+      "pos": [622, 590],
+      "size": [202, 74]
+    },
+
+    {
+      "id": "pandas_engine",
+      "type": "backend",
+      "brand": "python",
+      "label": "Pandas / NumPy Engine",
+      "sublabel": "Stats · Grouping · Correlations",
+      "tag": "Deterministic",
+      "pos": [926, 118],
+      "size": [204, 80]
+    },
+    {
+      "id": "ml_stats_engine",
+      "type": "backend",
+      "brand": "python",
+      "label": "SciPy & scikit-learn ML",
+      "sublabel": "Forecast · K-Means · KS · Chi2",
+      "tag": "MAE · Silhouette",
+      "pos": [926, 238],
+      "size": [204, 80]
+    },
+    {
+      "id": "export_engines",
+      "type": "backend",
+      "label": "Export & Report Engines",
+      "sublabel": "WeasyPrint · openpyxl · pptx",
+      "tag": "Offline BI HTML",
+      "pos": [926, 358],
+      "size": [204, 80]
+    },
+    {
+      "id": "query_validator",
+      "type": "security",
+      "label": "Operation Allowlist",
+      "sublabel": "Schema Check · Safe Filters",
+      "tag": "No Arbitrary SQL",
+      "pos": [926, 480],
+      "size": [204, 78]
+    },
+
+    {
+      "id": "sqlite_pg",
+      "type": "database",
+      "brand": "sqlite",
+      "label": "SQLAlchemy + Alembic",
+      "sublabel": "SQLite Verified · PG Unverified",
+      "tag": "Migrations 0001–0004",
+      "pos": [1232, 118],
+      "size": [202, 86]
+    },
+    {
+      "id": "file_storage",
+      "type": "database",
+      "label": "Isolated File Storage",
+      "sublabel": "Originals · Cleaned · Reports",
+      "tag": "STORAGE_DIR",
+      "pos": [1232, 260],
+      "size": [202, 82]
+    },
+    {
+      "id": "groq_cloud",
+      "type": "cloud",
+      "label": "Groq Cloud API",
+      "sublabel": "openai/gpt-oss-20b · HTTPS",
+      "tag": "Scoped Analytics Context",
+      "pos": [1232, 408],
+      "size": [202, 80]
+    },
+    {
+      "id": "gmail_smtp",
+      "type": "external",
+      "label": "Gmail SMTP (TLS)",
+      "sublabel": "SSL :465 / STARTTLS · PLAIN",
+      "tag": "Manual Digest",
+      "pos": [1232, 534],
+      "size": [202, 78]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "API & Security Boundary",
+      "wraps": ["auth_rbac", "fastapi_api", "upload_guard", "ws_gateway"]
+    },
+    {
+      "kind": "region",
+      "label": "Deterministic Analytics & ML",
+      "wraps": ["pandas_engine", "ml_stats_engine", "export_engines", "query_validator"]
+    },
+    {
+      "kind": "region",
+      "label": "Local Persistence Layer",
+      "wraps": ["sqlite_pg", "file_storage"]
+    },
+    {
+      "kind": "region",
+      "label": "External Services (Scoped)",
+      "wraps": ["groq_cloud", "gmail_smtp"]
+    }
+  ],
+  "connections": [
+    { "id": "user_to_auth", "from": "user_actor", "to": "landing_auth_ui", "label": "navigate", "variant": "default" },
+    { "id": "auth_ui_to_rbac", "from": "landing_auth_ui", "to": "auth_rbac", "label": "JWT login", "variant": "security" },
+    { "id": "tmpl_to_api", "from": "templates_settings_ui", "to": "fastapi_api", "label": "auth CRUD", "variant": "default" },
+    { "id": "spa_to_api", "from": "analytics_spa", "to": "fastapi_api", "label": "REST + Bearer", "variant": "emphasis" },
+    { "id": "spa_to_upload", "from": "analytics_spa", "to": "upload_guard", "label": "multipart", "variant": "default" },
+    { "id": "spa_to_ws", "from": "analytics_spa", "to": "ws_gateway", "label": "WS ticket", "variant": "dashed" },
+
+    { "id": "rbac_to_api", "from": "auth_rbac", "to": "fastapi_api", "label": "enforce role", "variant": "security" },
+    { "id": "api_to_widgets", "from": "fastapi_api", "to": "dashboard_widgets", "label": "workspace req", "variant": "emphasis" },
+    { "id": "api_to_drift", "from": "fastapi_api", "to": "drift_reports_svc", "label": "drift / export", "variant": "default" },
+    { "id": "api_to_copilot", "from": "fastapi_api", "to": "copilot_insights", "label": "chat query", "variant": "default" },
+    { "id": "upload_to_doctor", "from": "upload_guard", "to": "ingestion_doctor", "label": "verified file", "variant": "emphasis" },
+
+    { "id": "widgets_to_pandas", "from": "dashboard_widgets", "to": "pandas_engine", "label": "agg KPIs", "variant": "emphasis" },
+    { "id": "widgets_to_ml", "from": "dashboard_widgets", "to": "ml_stats_engine", "label": "forecast / k-means", "variant": "default" },
+    { "id": "drift_to_ml", "from": "drift_reports_svc", "to": "ml_stats_engine", "label": "KS / Chi2", "variant": "default" },
+    { "id": "drift_to_export", "from": "drift_reports_svc", "to": "export_engines", "label": "build artifact", "variant": "default" },
+    { "id": "copilot_to_validator", "from": "copilot_insights", "to": "query_validator", "label": "validate intent", "variant": "security" },
+    { "id": "doctor_to_clean", "from": "ingestion_doctor", "to": "cleaning_diff", "label": "profile", "variant": "default" },
+    { "id": "doctor_to_pandas", "from": "ingestion_doctor", "to": "pandas_engine", "label": "detect schema", "variant": "default" },
+    { "id": "clean_to_storage", "from": "cleaning_diff", "to": "file_storage", "label": "save copy", "variant": "default" },
+
+    { "id": "validator_to_pandas", "from": "query_validator", "to": "pandas_engine", "label": "safe exec", "variant": "emphasis" },
+    { "id": "validator_to_groq", "from": "query_validator", "to": "groq_cloud", "label": "intent / explain", "variant": "security" },
+    { "id": "pandas_to_db", "from": "pandas_engine", "to": "sqlite_pg", "label": "SQLAlchemy", "variant": "default" },
+    { "id": "export_to_storage", "from": "export_engines", "to": "file_storage", "label": "archive file", "variant": "default" },
+    { "id": "drift_to_smtp", "from": "drift_reports_svc", "to": "gmail_smtp", "label": "manual send", "variant": "dashed" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Presentation & Verified Stack",
+      "items": [
+        "React 18, TypeScript, Vite, Tailwind CSS, Recharts, Lucide",
+        "FastAPI REST + WebSocket, SQLAlchemy async ORM, Alembic (0001–0004)",
+        "Active compute: Pandas, NumPy, SciPy, scikit-learn (polars unused at runtime)"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Security & Scope Boundaries",
+      "items": [
+        "HS256 JWT, 4-role RBAC (Owner, Admin, Analyst, Viewer), one-time invites",
+        "Deny-by-default workspace isolation, 30s WS tickets, traversal-safe paths",
+        "No Learning Hub, Slack webhooks, or public report sharing (410 Gone)"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "AI Grounding Boundary",
+      "items": [
+        "Groq (openai/gpt-oss-20b) receives schema, bounded chat & verified aggregates",
+        "No raw dataset dumps, credentials, SQL, Python, or DB access for LLM",
+        "Operation allowlist executes all math; deterministic mode works offline"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Persistence & Delivery",
+      "items": [
+        "SQLite (aiosqlite) verified locally; PostgreSQL (asyncpg) not yet runtime-tested",
+        "Persists users, workspaces, datasets, widgets, reports, insights & chat history",
+        "Manual Gmail SMTP digests (SSL :465 / STARTTLS :587); no auto-scheduler"
+      ]
+    }
+  ]
+}

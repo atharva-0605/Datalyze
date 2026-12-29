@@ -22,6 +22,8 @@ class DatasetRead(DatasetBase):
     health_report: Optional[Dict[str, Any]] = None
     workspace_id: int
     uploaded_by_id: Optional[int] = None
+    template_id: Optional[int] = None
+    template_key: Optional[str] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -32,6 +34,7 @@ class DatasetHealResponse(BaseModel):
     new_health_score: float
     changes_made: Dict[str, Any]
     healed_filename: str
+    healed_profile: Optional[Dict[str, Any]] = None
 
 class NLPQueryRequest(BaseModel):
     question: str
@@ -52,9 +55,14 @@ class NLPQueryResponse(BaseModel):
 
 class AISummaryResponse(BaseModel):
     summary: str
+    source: str = "ai"  # "ai" | "deterministic"
+    dataset_uuid: Optional[str] = None
+    cached: bool = False
+    limitations: list[str] = []
+    structured_insights: Optional[dict[str, Any]] = None
 
 class AnomalyExplanationRead(BaseModel):
-    id: int
+    id: Optional[int] = None
     workspace_id: int
     upload_id: str
     column_name: str

@@ -6,25 +6,40 @@ export default {
   ],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
+      },
       colors: {
+        primary: {
+          DEFAULT: '#059669',
+          hover: '#047857',
+          soft: '#ECFDF5',
+        },
+        secondary: '#0D9488',
+        accent: '#10B981',
+        surface: '#FFFFFF',
+        canvas: '#F8FAFC',
+        ink: '#0F172A',
+        muted: '#64748B',
+        line: '#E2E8F0',
+        // Re-mapped legacy brand tokens to light-theme Emerald + Slate palette
         brand: {
-          bg: '#0f172a',       // slate-900 core background
-          deep: '#020617',     // slate-955 extra deep canvas
-          teal: '#0ea5e9',     // primary corporate teal
-          emerald: '#10b981',  // high health score emerald-500
-          rose: '#f43f5e',     // data anomalies/errors rose-500
-          accent: '#3b82f6',   // interactive elements blue-500
-          border: 'rgba(255, 255, 255, 0.08)' // glassy card thin border
-        }
+          bg: '#FFFFFF',
+          deep: '#F8FAFC',
+          teal: '#059669',
+          emerald: '#10B981',
+          rose: '#DC2626',
+          accent: '#0D9488',
+          border: '#E2E8F0',
+        },
       },
       boxShadow: {
-        glass: '0 8px 32px 0 rgba(0, 0, 0, 0.37)',
-        glow: '0 0 20px rgba(14, 165, 233, 0.15)'
+        card: '0 1px 2px 0 rgba(15, 23, 42, 0.04), 0 1px 3px 0 rgba(15, 23, 42, 0.05)',
+        'card-hover': '0 4px 12px -2px rgba(15, 23, 42, 0.08), 0 2px 4px -2px rgba(15, 23, 42, 0.04)',
+        glass: '0 1px 3px 0 rgba(15, 23, 42, 0.06), 0 1px 2px -1px rgba(15, 23, 42, 0.04)',
+        glow: '0 4px 14px rgba(5, 150, 105, 0.18)',
       },
-      backdropBlur: {
-        glass: '16px'
-      }
     },
   },
   plugins: [],
-}
+};

@@ -112,10 +112,5 @@ async def get_user_digest(
             icon="stable"
         ))
 
-    # 4. Save and commit updated last_login_at timestamp
-    # Use merge to safely bind current_user back to active db session if detached
-    db_user = await db.merge(current_user)
-    db_user.last_login_at = datetime.now(timezone.utc)
-    await db.commit()
-
+    # Read-only GET endpoint: never mutate user.last_login_at here (updated on login)
     return DigestRead(status="success", items=items)

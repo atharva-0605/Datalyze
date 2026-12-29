@@ -1,10 +1,61 @@
-# Backend ignores
-__pycache__/
-*.pyc
-datalyze.db
+# Environment & secrets
 .env
-
-# Frontend ignores
-node_modules/
-dist/
 .env.local
+.env.*.local
+*.env
+!.env.example
+!backend/.env.example
+
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local databases & journals
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Runtime storage, uploads, generated reports & logs
+backend/storage/logs/
+backend/storage/workspaces/
+backend/storage/uploads/
+backend/storage/exports/
+backend/storage/emails/
+*.log
+/storage/
+
+# Frontend dependencies, builds & Vite temp files
+node_modules/
+frontend/node_modules/
+frontend/dist/
+dist/
+vite.config.ts.timestamp-*.mjs
+*.local
+
+# Archify working/receipt files (final docs live in docs/architecture/)
+.archify/
+architecture.browser-check.json
+architecture.delivery.json
+architecture.finalize-summary.json
+architecture.finalize.json
+
+# Private local documents & ad-hoc test datasets
+AI Analyst.docx
+dataset.xlsx
+
+# IDE & OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

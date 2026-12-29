@@ -6,10 +6,11 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.core.database import get_db
-from app.api.deps import get_current_user, get_current_workspace_id
+from app.core.storage import get_storage_root, get_workspace_dir, resolve_stored_path, to_portable_path, sanitize_filename
+from app.api.deps import ANALYST_AND_ABOVE, WorkspaceAccess, get_current_user, require_workspace_roles
 from app.models.user import User
 from app.models.template import Template
 from app.models.dataset import Dataset
@@ -28,8 +29,7 @@ class TemplateRead(BaseModel):
     sample_csv_path: str
     default_config_json: str
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class TemplateCloneResponse(BaseModel):
     status: str
@@ -47,35 +47,33 @@ async def list_templates(
     GET route fetching all available system marketplace templates.
     Synchronizes disk template files into the database catalog first.
     """
-    templates_dir = "storage/templates"
-    if not os.path.exists(templates_dir):
-        templates_dir = "backend/storage/templates"
+    templates_dir = str(get_storage_root() / "templates")
 
     TEMPLATES_METADATA = {
         "student_productivity.csv": {
-            "name": "Student Productivity Template",
-            "description": "Deploys a high-density performance-velocity layout designed to track student milestone time allocation, productivity metrics, and focus velocity streaks.",
-            "default_config_json": '{"growthRate": 0.15, "attritionRate": 0.05, "targetSector": "Productivity"}'
+            "name": "Student Productivity (Sample Dataset)",
+            "description": "Demo sample dataset illustrating student milestone time allocation, productivity metrics, and focus velocity streaks.",
+            "default_config_json": '{"growthRate": 0.15, "attritionRate": 0.05, "targetSector": "Productivity", "isSample": true}'
         },
         "food_delivery.csv": {
-            "name": "Food Delivery Operations Template",
-            "description": "Deploys a wide-pane logistics overview layout designed to expose fulfillment bottlenecks and regional volume trends.",
-            "default_config_json": '{"growthRate": 0.10, "attritionRate": 0.03, "targetSector": "Logistics"}'
+            "name": "Food Delivery Operations (Sample Dataset)",
+            "description": "Demo sample dataset illustrating fulfillment bottlenecks and regional delivery volume trends.",
+            "default_config_json": '{"growthRate": 0.10, "attritionRate": 0.03, "targetSector": "Logistics", "isSample": true}'
         },
         "security_auditor.csv": {
-            "name": "Security Auditor Compliance Template",
-            "description": "Deploys a data-heavy risk and validation auditing board layout designed to highlight system discrepancies.",
-            "default_config_json": '{"growthRate": 0.18, "attritionRate": 0.12, "targetSector": "Compliance"}'
+            "name": "Security Auditor Compliance (Sample Dataset)",
+            "description": "Demo sample dataset illustrating risk validation pass rates and compliance audit discrepancies.",
+            "default_config_json": '{"growthRate": 0.18, "attritionRate": 0.12, "targetSector": "Compliance", "isSample": true}'
         },
         "retail_sales_demo.csv": {
-            "name": "Retail Sales Demo Template",
-            "description": "Deploys a balanced financial monitoring suite mapping regional fiscal streams.",
-            "default_config_json": '{"growthRate": 0.22, "attritionRate": 0.07, "targetSector": "Commercial Revenue"}'
+            "name": "Retail Sales (Sample Dataset)",
+            "description": "Demo sample dataset illustrating regional retail revenue, margin, and transaction streams.",
+            "default_config_json": '{"growthRate": 0.22, "attritionRate": 0.07, "targetSector": "Commercial Revenue", "isSample": true}'
         },
         "saas_churn_demo.csv": {
-            "name": "SaaS Enterprise Churn Metrics Template",
-            "description": "Analyze monthly recurring revenue (MRR) structures, customer lifetime value (LTV) anomalies, churn velocity factors, and cohort retention distributions across contract tiers.",
-            "default_config_json": '{"growthRate": 0.25, "attritionRate": 0.08, "targetSector": "SaaS Enterprise"}'
+            "name": "SaaS Enterprise Churn (Sample Dataset)",
+            "description": "Demo sample dataset illustrating monthly recurring charges, tenure, support tickets, and churn metrics.",
+            "default_config_json": '{"growthRate": 0.25, "attritionRate": 0.08, "targetSector": "SaaS Enterprise", "isSample": true}'
         }
     }
 
@@ -96,7 +94,7 @@ async def list_templates(
                         db_template = Template(
                             name=meta["name"],
                             description=meta["description"],
-                            sample_csv_path=os.path.join("storage/templates", file),
+                            sample_csv_path=f"storage/templates/{file}",
                             default_config_json=meta["default_config_json"]
                         )
                         db.add(db_template)
@@ -113,13 +111,14 @@ async def list_templates(
 @router.post("/{template_id}/clone", response_model=TemplateCloneResponse)
 async def clone_template(
     template_id: int,
-    current_user: User = Depends(get_current_user),
-    workspace_id: int = Depends(get_current_workspace_id),
+    access: WorkspaceAccess = Depends(require_workspace_roles(*ANALYST_AND_ABOVE)),
     db: AsyncSession = Depends(get_db)
 ):
     """
-    POST route cloning a dataset template directly into the target workspace ingestion stream.
+    POST route cloning a dataset template directly into the authorized workspace (Analyst+).
     """
+    workspace_id = access.workspace_id
+    current_user = access.user
     # 1. Fetch template by ID
     stmt = select(Template).where(Template.id == template_id)
     res = await db.execute(stmt)
@@ -131,39 +130,52 @@ async def clone_template(
             detail="Template not found in the marketplace catalog."
         )
 
-    if not os.path.exists(template.sample_csv_path):
+    TEMPLATE_KEY_MAP = {
+        "student_productivity.csv": "productivity_time",
+        "food_delivery.csv": "operations_logistics",
+        "security_auditor.csv": "compliance_audit",
+        "retail_sales_demo.csv": "commercial_revenue",
+        "saas_churn_demo.csv": "commercial_revenue",
+    }
+    try:
+        src_csv = resolve_stored_path(template.sample_csv_path)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Source template CSV file is missing on the server."
+        )
+    if not src_csv.exists():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Source template CSV file is missing on the server."
         )
 
     try:
-        # 2. Copy the template CSV file to the workspace datasets folder
-        workspace_dir = os.path.abspath(f"./storage/workspaces/{workspace_id}/datasets")
-        os.makedirs(workspace_dir, exist_ok=True)
-        
+        # Copy sample CSV into centralized workspace-isolated storage
+        workspace_dir = get_workspace_dir(workspace_id, "datasets")
         file_uuid = str(uuid.uuid4())
-        dest_filename = f"template_{file_uuid[:8]}_{os.path.basename(template.sample_csv_path)}"
-        dest_path = os.path.join(workspace_dir, dest_filename)
-        
-        shutil.copy(template.sample_csv_path, dest_path)
-        
-        # 3. Profile dataset using Data Doctor
-        profile = doctor_service.profile_dataset(dest_path)
-        
-        # 4. Save metadata dataset record
+        safe_base = sanitize_filename(src_csv.name)
+        dest_filename = f"sample_{file_uuid[:8]}_{safe_base}"
+        dest_path = workspace_dir / dest_filename
+
+        shutil.copy2(str(src_csv), str(dest_path))
+
+        profile = doctor_service.profile_dataset(str(dest_path))
+
         db_dataset = Dataset(
             uuid=file_uuid,
             filename=dest_filename,
-            storage_path=dest_path,
-            file_size=os.path.getsize(dest_path),
+            storage_path=to_portable_path(dest_path),
+            file_size=dest_path.stat().st_size,
             content_type="text/csv",
             row_count=profile["summary"].get("total_rows"),
             column_count=profile["summary"].get("total_columns"),
             health_score=profile["health_score"],
             health_report=profile,
             workspace_id=workspace_id,
-            uploaded_by_id=current_user.id
+            uploaded_by_id=current_user.id,
+            template_id=template.id,
+            template_key=TEMPLATE_KEY_MAP.get(safe_base.lower(), "commercial_revenue"),
         )
         db.add(db_dataset)
         await db.commit()
@@ -171,7 +183,7 @@ async def clone_template(
 
         # 5. Run the statistical drift monitor
         try:
-            df = doctor_service.load_dataframe(dest_path)
+            df = doctor_service.load_dataframe(str(dest_path))
             await drift_monitor_service.evaluate_dataset_drift(
                 workspace_id=workspace_id,
                 upload_id=file_uuid,

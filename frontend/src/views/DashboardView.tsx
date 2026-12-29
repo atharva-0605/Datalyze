@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useDatasets } from '../hooks/useDatasets';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { useAuth } from '../context/AuthContext';
 import { MultiplayerCanvas } from '../components/MultiplayerCanvas';
+import { AnalyticsWorkbench } from '../components/AnalyticsWorkbench';
+import { SafeMarkdown } from '../components/SafeMarkdown';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -38,6 +40,7 @@ import {
   LabelList
 } from 'recharts';
 import {
+  Activity,
   BarChart3,
   LineChart as LucideLineChart,
   AreaChart as LucideAreaChart,
@@ -53,8 +56,6 @@ import {
   Trash,
   Plus,
   DollarSign,
-  Percent,
-  TrendingUp,
   FileText,
   ChevronRight,
   Download,
@@ -62,12 +63,12 @@ import {
 } from 'lucide-react';
 
 const PALETTES: Record<string, string[]> = {
-  blue: ['#1e40af', '#2563eb', '#3b82f6', '#60a5fa', '#93c5fd'],
-  emerald: ['#10b981', '#059669', '#047857', '#065f46', '#064e3b'],
+  blue: ['#059669', '#0D9488', '#10B981', '#34D399', '#6EE7B7'],
+  emerald: ['#059669', '#047857', '#0D9488', '#10B981', '#34D399'],
   amber: ['#b45309', '#d97706', '#f59e0b', '#fbbf24', '#fcd34d'],
-  rose: ['#f43f5e', '#e11d48', '#be123c', '#9f1239', '#881337'],
-  violet: ['#5b21b6', '#7c3aed', '#8b5cf6', '#a78bfa', '#c4b5fd'],
-  cyan: ['#06b6d4', '#0891b2', '#0e7490', '#155e75', '#164e63']
+  rose: ['#e11d48', '#be123c', '#f43f5e', '#fb7185', '#fda4af'],
+  violet: ['#0F766E', '#0D9488', '#14B8A6', '#2DD4BF', '#5EEAD4'],
+  cyan: ['#0891b2', '#0e7490', '#06b6d4', '#22d3ee', '#67e8f9']
 };
 
 const CHART_TYPES = [
@@ -75,20 +76,77 @@ const CHART_TYPES = [
   { name: 'bar', label: 'Clustered Bar', icon: BarChart3 },
   { name: 'line', label: 'Line Chart', icon: LucideLineChart },
   { name: 'pie', label: 'Pie Chart', icon: LucidePieChart },
+  { name: 'donut', label: 'Donut Chart', icon: LucidePieChart },
   { name: 'scatter', label: 'Scatter Plot', icon: Layers },
   { name: 'composed', label: 'Composed Combo', icon: Layers },
   { name: 'radar', label: 'Radar Metric', icon: Compass },
   { name: 'radialbar', label: 'Radial Bar', icon: Compass },
   { name: 'treemap', label: 'Treemap Dist', icon: LayoutGrid },
   { name: 'funnel', label: 'Funnel Stage', icon: Filter },
-  { name: 'barstacked', label: 'Stacked Bar', icon: BarChart3 },
   { name: 'linestepped', label: 'Stepped Line', icon: LucideLineChart },
   { name: 'areaspline', label: 'Spline Area', icon: LucideAreaChart },
   { name: 'kagitrend', label: 'Kagi Trend', icon: LucideLineChart },
-  { name: 'waterfall', label: 'Waterfall', icon: BarChart3 },
-  { name: 'donut', label: 'Donut Chart', icon: LucidePieChart },
   { name: 'card', label: 'Card KPI', icon: Tv }
 ];
+
+const isIdColumn = (colName: string | null | undefined): boolean => {
+  if (!colName) return false;
+  return /(^id$|_id$|^record_?id$|^row_?id$|^uuid$|^guid$|^index$|^key$)/i.test(colName.trim());
+};
+
+const humanizeColumnName = (colName: string | null | undefined): string => {
+  if (!colName) return '';
+  return colName.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+};
+
+const formatTotalLabel = (colName: string | null | undefined): string => {
+  const clean = humanizeColumnName(colName);
+  if (!clean) return 'Total';
+  return /^total\b/i.test(clean) ? clean : `Total ${clean}`;
+};
+
+const round2 = (value: number): number => Math.round(value * 100) / 100;
+
+const formatChartValue = (value: any): string => {
+  if (value === null || value === undefined || value === '') return 'N/A';
+  const num = typeof value === 'number' ? value : Number(value);
+  if (Number.isNaN(num)) return String(value);
+  return num.toLocaleString(undefined, { maximumFractionDigits: 2 });
+};
+
+const getFileExtLabel = (filename?: string): string => {
+  if (!filename || !filename.includes('.')) return '';
+  return `.${filename.split('.').pop()!.toUpperCase()}`;
+};
+
+const isSplineApplicable = (chartType: string): boolean => {
+  const t = String(chartType).toLowerCase();
+  return t === 'line' || t === 'area' || t === 'areaspline' || t === 'composed';
+};
+
+const parseWidgetAggregation = (filtersJson?: string | null): 'sum' | 'mean' | 'count' => {
+  if (!filtersJson) return 'sum';
+  try {
+    const parsed = JSON.parse(filtersJson);
+    if (parsed && ['sum', 'mean', 'count'].includes(parsed.aggregation)) {
+      return parsed.aggregation;
+    }
+  } catch {}
+  return 'sum';
+};
+
+const encodeWidgetAggregation = (agg: 'sum' | 'mean' | 'count', existing?: string | null): string => {
+  let obj: Record<string, any> = {};
+  if (existing) {
+    try {
+      const parsed = JSON.parse(existing);
+      if (parsed && typeof parsed === 'object') obj = parsed;
+    } catch {}
+  }
+  return JSON.stringify({ ...obj, aggregation: agg });
+};
+
+const DISTINCT_SERIES_COLORS = ['#059669', '#2563EB', '#D97706', '#7C3AED', '#0D9488', '#DC2626', '#0891B2', '#64748B'];
 
 const mapIconNameToStyle = (name: string): string => {
   switch (name) {
@@ -140,31 +198,48 @@ const mapStyleToIconName = (style: string): string => {
 
 const TEMPLATE_LABELS: Record<string, string> = {
   'productivity_time': "Productivity & Time Optimization",
-  'operations_logistics': "Operational Operations & Logistics",
+  'operations_logistics': "Operations & Logistics",
   'compliance_audit': "Compliance & Governance Audit",
   'commercial_revenue': "Commercial Revenue & Market Performance"
 };
 
+const isCurrencyColumn = (colName: string | null | undefined): boolean => {
+  if (!colName) return false;
+  return /(revenue|sales|income|profit|price|cost|tax|vat|charge|salary|amount|budget|fee|payment)/i.test(colName);
+};
+
+const formatMetricValue = (value: number | null, colName: string | null | undefined): string => {
+  if (value === null || Number.isNaN(value)) return 'N/A';
+  const formatted = value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return isCurrencyColumn(colName) ? `$${formatted}` : formatted;
+};
+
 interface Widget {
   id: string;
+  uuid?: string;
   title: string;
   type: string;
   xAxisColumn: string;
   yAxisColumn: string;
   xAxisKey?: string;
   yAxisKey?: string;
+  aggregation?: 'sum' | 'mean' | 'count';
   showLabels: boolean;
   showGrid: boolean;
   smooth: boolean;
   colorPalette: string;
+  dataset_uuid?: string | null;
+  filters_json?: string | null;
+  layout_order?: number;
 }
 
 export const DashboardView: React.FC = () => {
   const navigate = useNavigate();
-  const { datasets, fetchDatasets, getAiSummary, getDatasetRecords } = useDatasets();
-  const { activeWorkspaceId } = useWorkspace();
+  const location = useLocation();
+  const { datasets, fetchDatasets, getAiSummary, getDatasetRecordsWithMeta, downloadDatasetFile } = useDatasets();
+  const { activeWorkspaceId, canEditData } = useWorkspace();
   const { user } = useAuth();
-  const userEmail = user?.email || 'guest@datalyze.ai';
+  const userEmail = user?.email || '';
   
   const [selectedDatasetUuid, setSelectedDatasetUuid] = useState<string>('');
   const [activeTemplateName, setActiveTemplateName] = useState<string | null>(null);
@@ -177,12 +252,15 @@ export const DashboardView: React.FC = () => {
   
   // Dynamic dataset records state
   const [records, setRecords] = useState<Record<string, any>[]>([]);
+  const [recordsMeta, setRecordsMeta] = useState<{ totalRows: number; returnedRows: number; isTruncated: boolean }>({
+    totalRows: 0,
+    returnedRows: 0,
+    isTruncated: false,
+  });
   const [recordsLoading, setRecordsLoading] = useState<boolean>(false);
+  const [aiEngineStatus, setAiEngineStatus] = useState<string>('checking');
 
   const activeDataset = datasets.find((d) => d.uuid === selectedDatasetUuid);
-
-  console.log("DEBUG: Current Dataset State:", activeDataset);
-  console.log("DEBUG: Current Records State:", records);
 
   // Widget layout catalog array
   const [widgets, setWidgets] = useState<Widget[]>([]);
@@ -209,9 +287,9 @@ export const DashboardView: React.FC = () => {
   const [aiSummary, setAiSummary] = useState<string | null>(null);
   const [aiSummaryLoading, setAiSummaryLoading] = useState<boolean>(false);
 
-  // What-If Simulation Controls
-  const [growthRate, setGrowthRate] = useState<number>(15);
-  const [attritionRate, setAttritionRate] = useState<number>(5);
+  // What-If Simulation Controls (default 0% so KPIs reflect actual dataset values)
+  const [growthRate, setGrowthRate] = useState<number>(0);
+  const [attritionRate, setAttritionRate] = useState<number>(0);
 
   // PowerPoint Report Builder Modal States
   const [showPptxModal, setShowPptxModal] = useState<boolean>(false);
@@ -222,88 +300,141 @@ export const DashboardView: React.FC = () => {
   });
   const [pptxGenerating, setPptxGenerating] = useState<boolean>(false);
 
+  // Portable Interactive HTML Dashboard Export States
+  const [showInteractiveExportModal, setShowInteractiveExportModal] = useState<boolean>(false);
+  const [interactiveExporting, setInteractiveExporting] = useState<boolean>(false);
+  const [interactiveExportStatus, setInteractiveExportStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  const [wbForecastSnapshot, setWbForecastSnapshot] = useState<any | null>(null);
+  const [wbClusteringSnapshot, setWbClusteringSnapshot] = useState<any | null>(null);
+
   // Conversational Analyst Chat Session State
   interface ChatMessage {
     sender: 'user' | 'assistant';
     text: string;
     chartType?: string;
     chartData?: any[];
+    status?: string;
+    operation?: string | null;
+    selectedColumns?: string[];
+    appliedFilters?: Array<Record<string, any>>;
+    recordsAnalyzed?: number;
+    totalRows?: number;
+    limitations?: string[];
+    retryQuery?: string;
   }
 
-  const [sessionId] = useState<string>(() => `session_${Math.random().toString(36).substr(2, 9)}`);
+  const makeSessionId = () => `session_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const [sessionId, setSessionId] = useState<string>(makeSessionId);
   const [messages, setMessages] = useState<ChatMessage[]>([
-    { sender: 'assistant', text: 'DATALYZE-AI: Connection established.' },
-    { sender: 'assistant', text: 'System Ready. Ask me questions about your dataset (e.g. "break down sales by city").' }
+    { sender: 'assistant', text: 'Select a dataset and ask a question. All numbers are calculated by the backend from actual columns.' }
   ]);
+  const [suggestedQuestions, setSuggestedQuestions] = useState<string[]>([]);
   const [nlpQuery, setNlpQuery] = useState<string>('');
   const [nlpLoading, setNlpLoading] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [aiSummarySource, setAiSummarySource] = useState<'ai' | 'deterministic' | null>(null);
+  const [aiSummaryLimitations, setAiSummaryLimitations] = useState<string[]>([]);
+  const [aiStructuredInsights, setAiStructuredInsights] = useState<any | null>(null);
+
+  const isVoiceSupported = typeof window !== 'undefined' && Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+
+  const handleStartNewConversation = () => {
+    setSessionId(makeSessionId());
+    setVoiceNotice(null);
+    setMessages([
+      {
+        sender: 'assistant',
+        text: activeDataset
+          ? `Started a fresh conversation for "${activeDataset.filename}". Ask any analytical question.`
+          : 'Started a fresh conversation. Select a dataset to begin.'
+      }
+    ]);
+  };
 
   const handleVoiceQueryClick = () => {
+    if (nlpLoading) return;
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      alert("HTML5 Web Speech API is not supported in this browser. Please use Google Chrome.");
+      setVoiceNotice('Voice input is not supported in this browser. Please type your question.');
       return;
     }
+    setVoiceNotice(null);
 
     const recognition = new SpeechRecognition();
     recognition.continuous = false;
     recognition.lang = 'en-US';
     recognition.interimResults = false;
 
-    recognition.onstart = () => {
-      setIsRecording(true);
-    };
-
+    recognition.onstart = () => setIsRecording(true);
     recognition.onerror = (event: any) => {
-      console.error("Speech recognition error:", event.error);
+      setVoiceNotice(`Voice input error: ${event?.error || 'microphone unavailable'}.`);
       setIsRecording(false);
     };
-
-    recognition.onend = () => {
-      setIsRecording(false);
-    };
-
+    recognition.onend = () => setIsRecording(false);
     recognition.onresult = (event: any) => {
-      const transcript = event.results[0][0].transcript;
+      const transcript = event.results?.[0]?.[0]?.transcript;
       if (transcript) {
         setNlpQuery(transcript);
         triggerNlpQueryDirectly(transcript);
       }
     };
-
     recognition.start();
   };
 
   const triggerNlpQueryDirectly = async (queryText: string) => {
-    if (!queryText.trim() || !selectedDatasetUuid || !activeWorkspaceId) return;
+    const clean = queryText.trim();
+    if (!clean || !selectedDatasetUuid || !activeWorkspaceId || nlpLoading) return;
 
-    setMessages(prev => [...prev, { sender: 'user', text: queryText.trim() }]);
+    setMessages(prev => [...prev, { sender: 'user', text: clean }]);
     setNlpLoading(true);
+    setVoiceNotice(null);
 
     try {
       const response = await axios.post('/api/v1/query/chat', {
         session_id: sessionId,
-        message: queryText.trim()
+        dataset_uuid: selectedDatasetUuid,
+        message: clean,
       }, {
         headers: {
-          'X-Workspace-ID': activeWorkspaceId
+          'X-Workspace-ID': String(activeWorkspaceId)
         }
       });
-      
-      const { answer_text, data, chart_hint } = response.data;
+
+      const {
+        answer_text,
+        data,
+        chart_hint,
+        status: chatStatus,
+        operation,
+        selected_columns,
+        applied_filters,
+        records_analyzed,
+        total_rows,
+        limitations,
+      } = response.data;
+
       setMessages(prev => [...prev, {
         sender: 'assistant',
         text: answer_text,
-        chartType: chart_hint,
-        chartData: data
+        status: chatStatus,
+        chartType: chatStatus === 'error' || chatStatus === 'clarification' ? 'none' : chart_hint,
+        chartData: chatStatus === 'error' || chatStatus === 'clarification' ? [] : data,
+        operation: operation || null,
+        selectedColumns: selected_columns || [],
+        appliedFilters: applied_filters || [],
+        recordsAnalyzed: records_analyzed || 0,
+        totalRows: total_rows || 0,
+        limitations: limitations || [],
+        retryQuery: chatStatus === 'error' ? clean : undefined,
       }]);
     } catch (err: any) {
-      console.error('Copilot voice query failed:', err);
       const errMsg = err.response?.data?.detail || err.message || 'Connection error.';
       setMessages(prev => [...prev, {
         sender: 'assistant',
-        text: `Error: ${errMsg}`
+        text: `Error: ${errMsg}`,
+        status: 'error',
+        retryQuery: clean,
       }]);
     } finally {
       setNlpLoading(false);
@@ -314,18 +445,31 @@ export const DashboardView: React.FC = () => {
   const [forecastActive, setForecastActive] = useState<boolean>(false);
   const [forecastProjection, setForecastProjection] = useState<number[]>([]);
   const [forecastWhatIf, setForecastWhatIf] = useState<number[]>([]);
-  const [forecastingLoading, setForecastingLoading] = useState<boolean>(false);
-  const [whatIfSlider, setWhatIfSlider] = useState<number>(0);
+  const [, setWhatIfSlider] = useState<number>(0);
 
-  const [segmentationActive, setSegmentationActive] = useState<boolean>(false);
-  const [clusterAssignments, setClusterAssignments] = useState<any[]>([]);
-  const [clusteringLoading, setClusteringLoading] = useState<boolean>(false);
+  const [, setSegmentationActive] = useState<boolean>(false);
+  const [, setClusterAssignments] = useState<any[]>([]);
 
   const [narratives, setNarratives] = useState<Record<string, string>>({});
   const [narrativesLoading, setNarrativesLoading] = useState<boolean>(false);
   const [activeBranchFilter, setActiveBranchFilter] = useState<string | null>(null);
   const [insightsVisible, setInsightsVisible] = useState<boolean>(false);
-  const [kpiLabels, setKpiLabels] = useState({ sales: "Total Sales Volume", profit: "Gross Profit", tax: "Tax (VAT 5%)" });
+  // Poll live AI status for console badge (never hardcode ONLINE)
+  useEffect(() => {
+    let active = true;
+    const loadAiStatus = async () => {
+      try {
+        const res = await axios.get('/api/v1/health', { timeout: 6000 });
+        if (active) setAiEngineStatus(String(res.data?.ai_engine || 'unknown'));
+      } catch {
+        if (active) setAiEngineStatus('offline');
+      }
+    };
+    loadAiStatus();
+    return () => { active = false; };
+  }, [activeWorkspaceId]);
+
+  const [kpiLabels, setKpiLabels] = useState<{ sales: string; profit: string; tax: string }>({ sales: '', profit: '', tax: '' });
 
   // Reset forecasting, clustering, and narrative states on dataset change
   useEffect(() => {
@@ -338,7 +482,7 @@ export const DashboardView: React.FC = () => {
     setNarratives({});
     setInsightsVisible(false);
     setDashboardFilter(null);
-    setKpiLabels({ sales: "Total Sales Volume", profit: "Gross Profit", tax: "Tax (VAT 5%)" });
+    setKpiLabels({ sales: '', profit: '', tax: '' });
   }, [selectedDatasetUuid]);
 
   // What Changed While You Were Away Digest States
@@ -361,6 +505,9 @@ export const DashboardView: React.FC = () => {
 
   // Load registered datasets on startup and whenever activeWorkspaceId changes
   useEffect(() => {
+    // Clear stale widgets immediately when workspace changes
+    setWidgets([]);
+    setSelectedWidgetId(null);
     fetchDatasets();
     setSelectedDatasetUuid('');
     setRecords([]);
@@ -390,9 +537,9 @@ export const DashboardView: React.FC = () => {
           return;
         }
       }
-      // Default fallback template config block
-      setActiveTemplateId('productivity_time');
-      setActiveTemplateName('Productivity & Time Optimization');
+      // Default neutral state (never assume productivity/retail template)
+      setActiveTemplateId('custom');
+      setActiveTemplateName('Custom Dataset');
       setChartConfigs([]);
     } else {
       setActiveTemplateId(null);
@@ -401,11 +548,16 @@ export const DashboardView: React.FC = () => {
     }
   }, [activeWorkspaceId, fetchDatasets]);
 
-  // Auto-select initial dataset when datasets catalog loads
+  // Auto-select initial dataset (supports ?dataset=<uuid> from Marketplace clone)
   useEffect(() => {
     if (datasets.length > 0 && !selectedDatasetUuid) {
+      const params = new URLSearchParams(location.search);
+      const queryUuid = params.get('dataset');
       const savedUuid = localStorage.getItem('selected_dataset_uuid');
-      if (savedUuid && datasets.some(d => d.uuid === savedUuid)) {
+      if (queryUuid && datasets.some(d => d.uuid === queryUuid)) {
+        setSelectedDatasetUuid(queryUuid);
+        handleDatasetSelectChange(queryUuid);
+      } else if (savedUuid && datasets.some(d => d.uuid === savedUuid)) {
         setSelectedDatasetUuid(savedUuid);
         handleDatasetSelectChange(savedUuid);
         localStorage.removeItem('selected_dataset_uuid');
@@ -414,7 +566,47 @@ export const DashboardView: React.FC = () => {
         handleDatasetSelectChange(datasets[0].uuid);
       }
     }
-  }, [datasets, selectedDatasetUuid]);
+  }, [datasets, selectedDatasetUuid, location.search]);
+
+  // Clear & reload persisted backend widgets for the active workspace and dataset
+  useEffect(() => {
+    setWidgets((prev) => prev.filter((p) => !p.uuid));
+    if (!activeWorkspaceId || !selectedDatasetUuid) return;
+    let active = true;
+    axios.get<Array<any>>('/api/v1/widgets/', {
+      params: { dataset_uuid: selectedDatasetUuid },
+      headers: { 'X-Workspace-ID': String(activeWorkspaceId) },
+    }).then((res) => {
+      if (!active) return;
+      const persisted: Widget[] = (res.data || []).map((w) => ({
+        id: w.uuid,
+        uuid: w.uuid,
+        title: w.title,
+        type: w.type,
+        xAxisColumn: w.xAxisColumn || '',
+        yAxisColumn: w.yAxisColumn || '',
+        xAxisKey: w.xAxisKey || w.xAxisColumn || '',
+        yAxisKey: w.yAxisKey || w.yAxisColumn || '',
+        showLabels: Boolean(w.showLabels),
+        showGrid: Boolean(w.showGrid),
+        smooth: Boolean(w.smooth),
+        colorPalette: w.colorPalette || 'blue',
+        aggregation: parseWidgetAggregation(w.filters_json),
+        dataset_uuid: w.dataset_uuid,
+        filters_json: w.filters_json,
+        layout_order: w.layout_order || 0,
+      }));
+      if (persisted.length > 0) {
+        setWidgets((prev) => {
+          const core = prev.filter((p) => !p.uuid);
+          return [...core, ...persisted];
+        });
+      }
+    }).catch((err) => {
+      console.error('Failed to load persisted widgets:', err);
+    });
+    return () => { active = false; };
+  }, [activeWorkspaceId, selectedDatasetUuid]);
 
   // Seed simulation defaults from template config if available
   useEffect(() => {
@@ -438,10 +630,16 @@ export const DashboardView: React.FC = () => {
   useEffect(() => {
     if (selectedDatasetUuid) {
       setRecords([]);
+      setRecordsMeta({ totalRows: 0, returnedRows: 0, isTruncated: false });
       setRecordsLoading(true);
-      getDatasetRecords(selectedDatasetUuid)
-        .then((data) => {
-          setRecords(data);
+      getDatasetRecordsWithMeta(selectedDatasetUuid)
+        .then((res) => {
+          setRecords(res.records);
+          setRecordsMeta({
+            totalRows: res.totalRows,
+            returnedRows: res.returnedRows,
+            isTruncated: res.isTruncated,
+          });
         })
         .catch((err) => {
           console.error('Failed to load dataset records:', err);
@@ -450,25 +648,33 @@ export const DashboardView: React.FC = () => {
           setRecordsLoading(false);
         });
 
+      // Reset chat context and summary on dataset change (do NOT auto-fire Groq summary on load)
       setAiSummary(null);
-      setAiSummaryLoading(true);
-      getAiSummary(selectedDatasetUuid)
-        .then((summary) => {
-          setAiSummary(summary);
-        })
-        .catch((err) => {
-          console.error('Failed to load AI summary:', err);
-          setAiSummary('Local AI engine offline. Narrative executive insights are currently unavailable.');
-        })
-        .finally(() => {
-          setAiSummaryLoading(false);
-        });
-      
+      setAiSummarySource(null);
+      setAiSummaryLimitations([]);
+      setAiStructuredInsights(null);
+      setAiSummaryLoading(false);
+      setSuggestedQuestions([]);
+      setSessionId(makeSessionId());
+      setVoiceNotice(null);
+      setMessages([
+        { sender: 'assistant', text: 'Ask questions about this dataset. Calculations are executed deterministically from actual columns.' }
+      ]);
+
+      if (activeWorkspaceId) {
+        axios.get('/api/v1/query/suggestions', {
+          params: { dataset_uuid: selectedDatasetUuid },
+          headers: { 'X-Workspace-ID': String(activeWorkspaceId) },
+        }).then((res) => {
+          setSuggestedQuestions(res.data?.suggestions || []);
+        }).catch(() => setSuggestedQuestions([]));
+      }
+
       // Clear filters on dataset change
       setActiveFilter(null);
       setActiveBranchFilter(null);
     }
-  }, [selectedDatasetUuid, getDatasetRecords, getAiSummary]);
+  }, [selectedDatasetUuid, getDatasetRecordsWithMeta, getAiSummary]);
 
 
 
@@ -492,6 +698,7 @@ export const DashboardView: React.FC = () => {
     }
     const cols = activeDataset.health_report.columns;
     return Object.keys(cols).filter((col) => {
+      if (isIdColumn(col)) return false;
       const colInfo = cols[col];
       return (
         colInfo.inferred_type === 'numeric' ||
@@ -501,76 +708,136 @@ export const DashboardView: React.FC = () => {
     });
   }, [activeDataset]);
 
+  const catCols = useMemo(() => {
+    if (!activeDataset?.health_report?.columns) return [];
+    const cols = activeDataset.health_report.columns;
+    return Object.keys(cols).filter((col) => {
+      if (isIdColumn(col)) return false;
+      const colInfo = cols[col];
+      return colInfo.inferred_type === 'categorical' || colInfo.inferred_type === 'boolean';
+    });
+  }, [activeDataset]);
+
+  const dtCols = useMemo(() => {
+    if (!activeDataset?.health_report?.columns) return [];
+    const cols = activeDataset.health_report.columns;
+    return Object.keys(cols).filter((col) => cols[col]?.inferred_type === 'datetime');
+  }, [activeDataset]);
+
   // Column identification maps helper
   const getColByNames = (names: string[], fallback: string) => {
     const found = allColumns.find(col => names.some(n => col.toLowerCase() === n.toLowerCase()));
     return found || fallback;
   };
 
-  const dateCol = getColByNames(['date', 'time', 'timestamp', 'check_in_timestamp'], allColumns[3] || 'Date');
-
-
-
-
+  const dateCol = dtCols[0] || getColByNames(['date', 'time', 'timestamp', 'check_in_timestamp'], '');
 
   interface CustomChartConfig {
     chartId: string;
     chartType: string;
     xAxisColumn: string;
     yAxisColumn: string;
+    aggregation?: 'sum' | 'mean' | 'count' | 'none';
     title?: string;
   }
 
-  const getInitialConfigs = (key: string, columns: string[]): CustomChartConfig[] => {
-    const numCol1 = columns.find(c => c.toLowerCase().includes('score') || c.toLowerCase().includes('hour') || c.toLowerCase().includes('value') || c.toLowerCase().includes('total')) || columns[0] || '';
-    const numCol2 = columns.find(c => c.toLowerCase().includes('streak') || c.toLowerCase().includes('time') || c.toLowerCase().includes('qty') || c.toLowerCase().includes('quantity') || c.toLowerCase().includes('amount')) || columns[1] || '';
-    const catCol1 = columns.find(c => c.toLowerCase().includes('name') || c.toLowerCase().includes('branch') || c.toLowerCase().includes('city') || c.toLowerCase().includes('category')) || columns[2] || '';
-    const dateCol = columns.find(c => c.toLowerCase().includes('date') || c.toLowerCase().includes('timestamp') || c.toLowerCase().includes('check_in')) || columns[3] || '';
+  /**
+   * Domain-independent schema-aware chart planner.
+   * Excludes ID columns, chooses compatible axis types, and only emits meaningful charts.
+   */
+  const planDefaultCharts = (
+    columns: string[],
+    colMeta: Record<string, any> = {}
+  ): CustomChartConfig[] => {
+    const nonIdCols = columns.filter((c) => !isIdColumn(c));
+    const localNumCols = nonIdCols.filter((c) => {
+      const info = colMeta[c];
+      return info?.inferred_type === 'numeric' || String(info?.type || '').includes('int') || String(info?.type || '').includes('float');
+    });
+    const localDateCols = columns.filter((c) => colMeta[c]?.inferred_type === 'datetime');
+    const localCatCols = nonIdCols.filter((c) => {
+      const info = colMeta[c];
+      return info?.inferred_type === 'categorical' || info?.inferred_type === 'boolean';
+    });
 
-    if (key === 'productivity_time') {
-      return [
-        { chartId: 'prod-0', chartType: 'Radial Speedometer Gauge', xAxisColumn: catCol1, yAxisColumn: numCol2, title: 'Velocity Gauge Speedometer' },
-        { chartId: 'prod-1', chartType: 'Bar', xAxisColumn: catCol1, yAxisColumn: numCol1, title: 'Urgency Proximity Swimlane Timeline' },
-        { chartId: 'prod-2', chartType: 'Smooth Area', xAxisColumn: dateCol, yAxisColumn: numCol1, title: 'Focus Streak Continuity Area Chart' },
-        { chartId: 'prod-3', chartType: 'Scatter-Heatmap Grid', xAxisColumn: catCol1, yAxisColumn: numCol1, title: 'Weekly Task Saturation Grid' },
-        { chartId: 'prod-4', chartType: 'Radar Cluster Web', xAxisColumn: numCol1, yAxisColumn: numCol2, title: 'Task Clearance Velocity Scatter Plot' }
-      ];
+    const num1 = localNumCols[0];
+    const num2 = localNumCols[1];
+    const dt1 = localDateCols[0];
+    const cat1 = localCatCols[0];
+    const cat2 = localCatCols[1] || cat1;
+    const catDist = localCatCols[localCatCols.length - 1];
+
+    const planned: CustomChartConfig[] = [];
+
+    if (dt1 && num1) {
+      planned.push({
+        chartId: 'auto-trend',
+        chartType: 'Line',
+        xAxisColumn: dt1,
+        yAxisColumn: num1,
+        aggregation: 'sum',
+        title: `${humanizeColumnName(num1)} Over Time`,
+      });
     }
-    if (key === 'operations_logistics') {
-      return [
-        { chartId: 'ops-0', chartType: 'Scatter-Heatmap Grid', xAxisColumn: catCol1, yAxisColumn: numCol1, title: '7x24 Data Volume Scatter-Heatmap Grid' },
-        { chartId: 'ops-1', chartType: 'Bar', xAxisColumn: catCol1, yAxisColumn: numCol1, title: 'Fulfillment Target Velocity Bar' },
-        { chartId: 'ops-2', chartType: 'Donut Ring Chart', xAxisColumn: catCol1, yAxisColumn: numCol2, title: 'Failure Distribution Donut Chart' },
-        { chartId: 'ops-3', chartType: 'Radar Cluster Web', xAxisColumn: catCol1, yAxisColumn: numCol1, title: 'Courier Supply Distribution Radar' },
-        { chartId: 'ops-4', chartType: 'Line', xAxisColumn: dateCol, yAxisColumn: numCol2, title: 'Fleet Turnaround Temporal Trend' }
-      ];
+    if (cat1 && num1) {
+      planned.push({
+        chartId: 'auto-cat-sum',
+        chartType: 'Bar',
+        xAxisColumn: cat1,
+        yAxisColumn: num1,
+        aggregation: 'sum',
+        title: `${formatTotalLabel(num1)} by ${humanizeColumnName(cat1)}`,
+      });
     }
-    if (key === 'compliance_audit') {
-      return [
-        { chartId: 'audit-0', chartType: 'Bar', xAxisColumn: catCol1, yAxisColumn: numCol1, title: 'Approval Status Column Chart' },
-        { chartId: 'audit-1', chartType: 'Radar Cluster Web', xAxisColumn: catCol1, yAxisColumn: numCol2, title: 'Peak Event Radar Cluster Web' },
-        { chartId: 'audit-2', chartType: 'Donut Ring Chart', xAxisColumn: catCol1, yAxisColumn: numCol2, title: 'Risk Severity Tiered Pie Ring' },
-        { chartId: 'audit-3', chartType: 'Interactive Tabular Grid Matrix', xAxisColumn: catCol1, yAxisColumn: numCol1, title: 'Interactive Exceptions Data Table' },
-        { chartId: 'audit-4', chartType: 'Smooth Area', xAxisColumn: dateCol, yAxisColumn: numCol1, title: 'Weekly Anomaly Stepped Area Chart' }
-      ];
+    if (cat2 && (num2 || num1) && !(cat2 === cat1 && (num2 || num1) === num1)) {
+      const targetNum = num2 || num1;
+      planned.push({
+        chartId: 'auto-cat-avg',
+        chartType: 'Bar',
+        xAxisColumn: cat2,
+        yAxisColumn: targetNum,
+        aggregation: 'mean',
+        title: `Average ${humanizeColumnName(targetNum)} by ${humanizeColumnName(cat2)}`,
+      });
     }
-    if (key === 'commercial_revenue') {
-      return [
-        { chartId: 'comm-0', chartType: 'Bar', xAxisColumn: catCol1, yAxisColumn: numCol1, title: 'Total by Branch Bar Chart' },
-        { chartId: 'comm-1', chartType: 'Line', xAxisColumn: catCol1, yAxisColumn: numCol2, title: 'Profit & Tax Combo Chart' },
-        { chartId: 'comm-2', chartType: 'Smooth Area', xAxisColumn: dateCol, yAxisColumn: numCol1, title: 'Temporal Sales Trend Area Chart' },
-        { chartId: 'comm-3', chartType: 'Donut Ring Chart', xAxisColumn: catCol1, yAxisColumn: numCol2, title: 'Smart City Quantity Donut Chart' },
-        { chartId: 'comm-4', chartType: 'Interactive Tabular Grid Matrix', xAxisColumn: catCol1, yAxisColumn: numCol1, title: 'Top Records Matrix Table' }
-      ];
+    if (num1 && num2) {
+      planned.push({
+        chartId: 'auto-scatter',
+        chartType: 'Scatter-Heatmap Grid',
+        xAxisColumn: num1,
+        yAxisColumn: num2,
+        aggregation: 'none',
+        title: `${humanizeColumnName(num1)} vs ${humanizeColumnName(num2)}`,
+      });
     }
-    // Standard fallback configs
-    return [
-      { chartId: 'fallback-0', chartType: 'Bar', xAxisColumn: columns[0] || '', yAxisColumn: columns[1] || '', title: 'Custom Plot 1' },
-      { chartId: 'fallback-1', chartType: 'Line', xAxisColumn: columns[0] || '', yAxisColumn: columns[1] || '', title: 'Custom Plot 2' },
-      { chartId: 'fallback-2', chartType: 'Smooth Area', xAxisColumn: columns[0] || '', yAxisColumn: columns[1] || '', title: 'Custom Plot 3' },
-      { chartId: 'fallback-3', chartType: 'Donut Ring Chart', xAxisColumn: columns[0] || '', yAxisColumn: columns[1] || '', title: 'Custom Plot 4' },
-      { chartId: 'fallback-4', chartType: 'Interactive Tabular Grid Matrix', xAxisColumn: columns[0] || '', yAxisColumn: columns[1] || '', title: 'Custom Plot 5' }
-    ];
+    if (catDist) {
+      planned.push({
+        chartId: 'auto-dist',
+        chartType: 'Donut Ring Chart',
+        xAxisColumn: catDist,
+        yAxisColumn: catDist,
+        aggregation: 'count',
+        title: `Records by ${humanizeColumnName(catDist)}`,
+      });
+    }
+    // Fallback strictly when dataset has only numeric or single-type columns
+    if (planned.length === 0 && nonIdCols.length >= 1) {
+      const col = localNumCols[0] || nonIdCols[0];
+      planned.push({
+        chartId: 'auto-table',
+        chartType: 'Interactive Tabular Grid Matrix',
+        xAxisColumn: nonIdCols[0],
+        yAxisColumn: col,
+        aggregation: 'none',
+        title: `${humanizeColumnName(col)} Sample Records`,
+      });
+    }
+
+    return planned;
+  };
+
+  const getInitialConfigs = (_key: string, columns: string[], colMeta?: Record<string, any>): CustomChartConfig[] => {
+    return planDefaultCharts(columns, colMeta || activeDataset?.health_report?.columns || {});
   };
 
   const templateKey = useMemo(() => {
@@ -588,7 +855,7 @@ export const DashboardView: React.FC = () => {
       if (name.includes('security') || name.includes('auditor') || name.includes('compliance') || name.includes('governance') || name.includes('audit')) return 'compliance_audit';
       if (name.includes('revenue') || name.includes('commercial') || name.includes('retail') || name.includes('commercial_revenue')) return 'commercial_revenue';
     }
-    return 'productivity_time'; // Default fallback template string mapping
+    return 'custom';
   }, [activeTemplateId, activeTemplateName]);
 
   const [chartConfigs, setChartConfigs] = useState<CustomChartConfig[]>([]);
@@ -599,33 +866,45 @@ export const DashboardView: React.FC = () => {
     return chartConfigs.find(c => c.chartId === selectedChartId) || null;
   }, [chartConfigs, selectedChartId]);
 
-  // Sync / hydrate chartConfigs based on layout key or dynamic allColumns updates
+  // Sync / hydrate chartConfigs strictly validated against active dataset schema
   useEffect(() => {
-    if (activeWorkspaceId && templateKey && allColumns.length > 0) {
+    if (activeWorkspaceId && activeDataset && allColumns.length > 0) {
       const key = `dashboard_layout_ws_${activeWorkspaceId}`;
       const saved = localStorage.getItem(key);
       let parsedConfigs: CustomChartConfig[] = [];
       if (saved) {
         try {
           const parsed = JSON.parse(saved);
-          if (parsed && typeof parsed === 'object' && parsed.configs && parsed.configs.length > 0) {
+          if (parsed && typeof parsed === 'object' && Array.isArray(parsed.configs) && parsed.configs.length > 0) {
             parsedConfigs = parsed.configs;
           }
         } catch (e) {}
       }
-      
-      if (parsedConfigs.length > 0) {
+
+      const isStaleOrLegacy =
+        parsedConfigs.length === 0 ||
+        parsedConfigs.some((c) => {
+          if (!c.xAxisColumn || !c.yAxisColumn) return true;
+          if (!allColumns.includes(c.xAxisColumn) || !allColumns.includes(c.yAxisColumn)) return true;
+          if (String(c.chartId || '').startsWith('fallback-') || String(c.chartId || '').startsWith('prod-')) return true;
+          if (String(c.title || '').startsWith('Custom Plot ')) return true;
+          if (c.chartType !== 'Donut Ring Chart' && isIdColumn(c.yAxisColumn)) return true;
+          return false;
+        });
+
+      if (!isStaleOrLegacy) {
         setChartConfigs(parsedConfigs);
       } else {
-        const defaults = getInitialConfigs(templateKey, allColumns);
+        const defaults = getInitialConfigs(templateKey, allColumns, activeDataset.health_report?.columns);
         setChartConfigs(defaults);
         localStorage.setItem(key, JSON.stringify({
           templateKey,
+          datasetUuid: activeDataset.uuid,
           configs: defaults
         }));
       }
     }
-  }, [activeWorkspaceId, templateKey, allColumns]);
+  }, [activeWorkspaceId, activeDataset?.uuid, templateKey, allColumns]);
 
   const handleConfigUpdate = (chartId: string, updatedFields: Partial<CustomChartConfig>) => {
     const updatedConfigs = chartConfigs.map(c => {
@@ -645,9 +924,9 @@ export const DashboardView: React.FC = () => {
   };
 
 
-  const totalCol = getColByNames(['total', 'sales', 'amount'], numCols[0] || 'Total');
-  const taxCol = getColByNames(['tax 5%', 'tax', 'vat'], numCols[2] || 'Tax 5%');
-  const profitCol = getColByNames(['gross income', 'profit', 'gross_income'], numCols[3] || 'gross income');
+  const totalCol = getColByNames(['total_revenue', 'total', 'sales', 'amount'], numCols[0] || '');
+  const profitCol = getColByNames(['gross_income', 'gross income', 'profit'], numCols.find(c => c !== totalCol) || '');
+  const taxCol = getColByNames(['tax_5', 'tax 5%', 'tax', 'vat'], numCols.find(c => c !== totalCol && c !== profitCol) || '');
 
   // Handle explicit user dataset selection changes and initialize standard widgets
   const handleDatasetSelectChange = (uuid: string, isExplicitUserAction: boolean = false) => {
@@ -656,98 +935,25 @@ export const DashboardView: React.FC = () => {
     const selected = datasets.find((d) => d.uuid === uuid);
     
     if (selected && activeWorkspaceId) {
-      const templateStr = selected.template_key || 'productivity_time';
+      const templateStr = selected.template_key || 'custom';
       const cols = selected.health_report?.columns ? Object.keys(selected.health_report.columns) : [];
-      const templateName = TEMPLATE_LABELS[templateStr] || templateStr;
+      const templateName = TEMPLATE_LABELS[templateStr] || 'Custom Dataset';
       
       setActiveTemplateId(templateStr);
       setActiveTemplateName(templateName);
       localStorage.setItem(`active_layout_name_ws_${activeWorkspaceId}`, templateName);
       
-      const defaults = getInitialConfigs(templateStr, cols);
+      const defaults = getInitialConfigs(templateStr, cols, selected.health_report?.columns);
       const matchedTemplateLayout = {
         templateKey: templateStr,
+        datasetUuid: uuid,
         configs: defaults
       };
       
       localStorage.setItem(`dashboard_layout_ws_${activeWorkspaceId}`, JSON.stringify(matchedTemplateLayout));
       setChartConfigs(defaults);
-      
-      const localNumCols = cols.filter((c) => {
-        const info = selected.health_report!.columns[c];
-        return (
-          info.inferred_type === 'numeric' ||
-          info.type.includes('int') ||
-          info.type.includes('float')
-        );
-      });
-      const firstNum = localNumCols[0] || 'Value';
-
-      const localBranchCol = cols.find(c => c.toLowerCase() === 'branch') || cols[0] || 'Branch';
-      const localProdCol = cols.find(c => c.toLowerCase() === 'product line' || c.toLowerCase() === 'product_line' || c.toLowerCase() === 'product') || cols[1] || 'Product line';
-      const localCityCol = cols.find(c => c.toLowerCase() === 'city') || cols[2] || 'City';
-      const localDateCol = cols.find(c => c.toLowerCase() === 'date' || c.toLowerCase() === 'time') || cols[3] || 'Date';
-      
-      const localTotal = localNumCols.find(c => c.toLowerCase() === 'total' || c.toLowerCase() === 'sales') || firstNum;
-      const localQty = localNumCols.find(c => c.toLowerCase() === 'quantity' || c.toLowerCase() === 'qty') || firstNum;
-      const localProfit = localNumCols.find(c => c.toLowerCase() === 'gross income' || c.toLowerCase() === 'profit') || firstNum;
-
-      setWidgets([
-        {
-          id: 'branch',
-          title: 'Total by Branch',
-          type: 'bar',
-          xAxisColumn: localBranchCol,
-          yAxisColumn: localTotal,
-          xAxisKey: localBranchCol,
-          yAxisKey: localTotal,
-          showLabels: true,
-          showGrid: true,
-          smooth: false,
-          colorPalette: 'blue',
-        },
-        {
-          id: 'product_line',
-          title: 'Profit & Tax by Product Line',
-          type: 'composed',
-          xAxisColumn: localProdCol,
-          yAxisColumn: localProfit,
-          xAxisKey: localProdCol,
-          yAxisKey: localProfit,
-          showLabels: true,
-          showGrid: true,
-          smooth: false,
-          colorPalette: 'amber',
-        },
-        {
-          id: 'timeline',
-          title: 'Total Sales Trend by Date',
-          type: 'area',
-          xAxisColumn: localDateCol,
-          yAxisColumn: localTotal,
-          xAxisKey: localDateCol,
-          yAxisKey: localTotal,
-          showLabels: false,
-          showGrid: true,
-          smooth: true,
-          colorPalette: 'blue',
-        },
-        {
-          id: 'city',
-          title: 'Quantity by City',
-          type: 'donut',
-          xAxisColumn: localCityCol,
-          yAxisColumn: localQty,
-          xAxisKey: localCityCol,
-          yAxisKey: localQty,
-          showLabels: false,
-          showGrid: false,
-          smooth: false,
-          colorPalette: 'violet',
-        },
-      ]);
-      
-      setSelectedWidgetId('branch');
+      setWidgets([]);
+      setSelectedWidgetId(null);
     } else {
       setWidgets([]);
       setSelectedWidgetId(null);
@@ -787,195 +993,244 @@ export const DashboardView: React.FC = () => {
     return records.filter(item => String(item[branchColName]) === activeBranchFilter);
   }, [records, activeBranchFilter, branchColName]);
 
-  const totalSalesValue = useMemo(() => {
-    const growthFactor = 1 + growthRate / 100;
-    const attritionFactor = 1 - attritionRate / 100;
-    const sum = filteredData.reduce((sum, item) => sum + (Number(item[totalCol]) || 0), 0);
-    return Math.round(sum * growthFactor * attritionFactor);
-  }, [filteredData, totalCol, growthRate, attritionRate]);
+  const computeAdjustedSum = (colName: string): number | null => {
+    if (!colName || filteredData.length === 0) return null;
+    let foundNumeric = false;
+    let sum = 0;
+    for (const item of filteredData) {
+      const raw = item?.[colName];
+      if (raw === null || raw === undefined || raw === '') continue;
+      const num = Number(raw);
+      if (!Number.isNaN(num)) {
+        foundNumeric = true;
+        sum += num;
+      }
+    }
+    if (!foundNumeric) return null;
+    return round2(sum);
+  };
 
-  const grossProfitValue = useMemo(() => {
-    const growthFactor = 1 + growthRate / 100;
-    const attritionFactor = 1 - attritionRate / 100;
-    const sum = filteredData.reduce((sum, item) => sum + (Number(item[profitCol]) || 0), 0);
-    return Math.round(sum * growthFactor * attritionFactor);
-  }, [filteredData, profitCol, growthRate, attritionRate]);
+  const totalSalesValue = useMemo(() => computeAdjustedSum(totalCol), [filteredData, totalCol]);
+  const grossProfitValue = useMemo(() => computeAdjustedSum(profitCol), [filteredData, profitCol]);
+  const totalTaxValue = useMemo(() => computeAdjustedSum(taxCol), [filteredData, taxCol]);
 
-  const totalTaxValue = useMemo(() => {
-    const growthFactor = 1 + growthRate / 100;
-    const attritionFactor = 1 - attritionRate / 100;
-    const sum = filteredData.reduce((sum, item) => sum + (Number(item[taxCol]) || 0), 0);
-    return Math.round(sum * growthFactor * attritionFactor);
-  }, [filteredData, taxCol, growthRate, attritionRate]);
+  // Widget interaction update handlers (persisted to backend API for saved widgets)
+  const persistWidgetPatch = (id: string, patch: Record<string, any>) => {
+    if (!canEditData || !activeWorkspaceId) return;
+    const target = widgets.find((w) => w.id === id);
+    if (!target?.uuid) return;
+    axios.put(`/api/v1/widgets/${target.uuid}`, patch, {
+      headers: { 'X-Workspace-ID': String(activeWorkspaceId) },
+    }).catch((err) => console.error('Failed to persist widget update:', err));
+  };
 
-  // Widget interaction update handlers
   const removeWidget = (id: string) => {
+    const target = widgets.find((w) => w.id === id);
     setWidgets(widgets.filter((w) => w.id !== id));
     if (selectedWidgetId === id) {
       setSelectedWidgetId(null);
+    }
+    if (target?.uuid && canEditData && activeWorkspaceId) {
+      axios.delete(`/api/v1/widgets/${target.uuid}`, {
+        headers: { 'X-Workspace-ID': String(activeWorkspaceId) },
+      }).catch((err) => console.error('Failed to delete persisted widget:', err));
     }
   };
 
   const updateWidgetType = (id: string, type: string) => {
     setWidgets(widgets.map((w) => (w.id === id ? { ...w, type } : w)));
+    persistWidgetPatch(id, { type });
   };
 
   const updateWidgetPalette = (id: string, colorPalette: string) => {
     setWidgets(widgets.map((w) => (w.id === id ? { ...w, colorPalette } : w)));
+    persistWidgetPatch(id, { colorPalette });
   };
 
   const updateWidgetColumns = (id: string, xAxisColumn: string, yAxisColumn: string) => {
     setWidgets(widgets.map((w) => (w.id === id ? { ...w, xAxisColumn, yAxisColumn, xAxisKey: xAxisColumn, yAxisKey: yAxisColumn } : w)));
+    persistWidgetPatch(id, { xAxisColumn, yAxisColumn, xAxisKey: xAxisColumn, yAxisKey: yAxisColumn });
   };
 
   const updateWidgetTitle = (id: string, title: string) => {
-    // strip/trims out redundant leading/trailing double quotes
     const cleaned = title.replace(/^"+|"+$/g, '').trim();
     setWidgets(widgets.map((w) => (w.id === id ? { ...w, title: cleaned } : w)));
+    persistWidgetPatch(id, { title: cleaned });
   };
 
   const updateWidgetPresentation = (id: string, key: 'showLabels' | 'showGrid' | 'smooth', val: boolean) => {
     setWidgets(widgets.map((w) => (w.id === id ? { ...w, [key]: val } : w)));
+    persistWidgetPatch(id, { [key]: val });
   };
 
-  const addCustomWidget = () => {
-    const firstNum = numCols[0] || allColumns[0] || 'Value';
-    const newId = `custom_${Math.random().toString(36).substr(2, 9)}`;
-    const newWidget: Widget = {
-      id: newId,
-      title: `Custom Visual Frame #${widgets.length + 1}`,
+  const updateWidgetAggregation = (id: string, aggregation: 'sum' | 'mean' | 'count') => {
+    const target = widgets.find((w) => w.id === id);
+    const nextFiltersJson = encodeWidgetAggregation(aggregation, target?.filters_json);
+    setWidgets(widgets.map((w) => (w.id === id ? { ...w, aggregation, filters_json: nextFiltersJson } : w)));
+    persistWidgetPatch(id, { filters_json: nextFiltersJson });
+  };
+
+  const addCustomWidget = async () => {
+    if (!canEditData || !activeWorkspaceId || !selectedDatasetUuid) return;
+    const defaultY = numCols[0] || allColumns.find((c) => !isIdColumn(c)) || allColumns[0] || 'Value';
+    const defaultX = catCols[0] || dtCols[0] || allColumns.find((c) => !isIdColumn(c) && c !== defaultY) || allColumns[0] || 'Row';
+    const defaultAgg: 'sum' | 'mean' | 'count' = numCols.includes(defaultY) ? 'sum' : 'count';
+    const aggTitle = defaultAgg === 'sum' ? 'Total' : 'Count';
+    const payload = {
+      title: `${aggTitle} ${humanizeColumnName(defaultY)} by ${humanizeColumnName(defaultX)}`,
       type: 'bar',
-      xAxisColumn: allColumns[0] || 'Row',
-      yAxisColumn: firstNum,
-      xAxisKey: allColumns[0] || 'Row',
-      yAxisKey: firstNum,
+      xAxisColumn: defaultX,
+      yAxisColumn: defaultY,
+      xAxisKey: defaultX,
+      yAxisKey: defaultY,
       showLabels: true,
       showGrid: true,
       smooth: false,
-      colorPalette: 'cyan',
+      colorPalette: 'emerald',
+      dataset_uuid: selectedDatasetUuid,
+      filters_json: encodeWidgetAggregation(defaultAgg),
+      layout_order: widgets.length,
     };
-    setWidgets([...widgets, newWidget]);
-    setSelectedWidgetId(newId);
+    try {
+      const res = await axios.post('/api/v1/widgets/', payload, {
+        headers: { 'X-Workspace-ID': String(activeWorkspaceId) },
+      });
+      const created: Widget = { ...payload, aggregation: defaultAgg, id: res.data.uuid, uuid: res.data.uuid };
+      setWidgets((prev) => [...prev, created]);
+      setSelectedWidgetId(created.id);
+      setSelectedChartId(null);
+      setIsSidebarOpen(true);
+    } catch (err) {
+      console.error('Failed to persist new widget:', err);
+      alert('Failed to save widget. Check your workspace role and connection.');
+    }
   };
 
-  // 1. Fully guarded aggregation helper
+  // 1. Fully guarded aggregation helper (with 2-decimal precision and explicit aggregation)
   const getAggregatedChartData = (
     rawData: any[] | null | undefined,
     xAxisKey: string | null | undefined,
     yAxisKey: string | null | undefined,
-    chartType: string = ''
+    chartType: string = '',
+    explicitAggregation?: 'sum' | 'mean' | 'count' | 'none'
   ): any[] => {
-    // If keys or raw data frames are unconfigured or loading, return silently without triggering errors
     if (!rawData || !Array.isArray(rawData) || rawData.length === 0 || !xAxisKey || !yAxisKey) {
       return [];
     }
 
     try {
-      const acc: Record<string, { total: number; count: number }> = {};
+      const isDateX = dtCols.includes(xAxisKey) || xAxisKey === dateCol;
+      if (explicitAggregation === 'none') {
+        return rawData
+          .filter((row) => row && row[xAxisKey] !== null && row[xAxisKey] !== undefined && row[yAxisKey] !== null && row[yAxisKey] !== undefined)
+          .slice(0, 500)
+          .map((row, idx) => {
+            const xv = isDateX ? String(row[xAxisKey]).slice(0, 10) : row[xAxisKey];
+            const yNum = Number(row[yAxisKey]);
+            const xNum = Number(row[xAxisKey]);
+            return {
+              name: String(xv),
+              [xAxisKey]: Number.isNaN(xNum) ? xv : round2(xNum),
+              [yAxisKey]: Number.isNaN(yNum) ? row[yAxisKey] : round2(yNum),
+              value: Number.isNaN(yNum) ? 0 : round2(yNum),
+              x: Number.isNaN(xNum) ? idx + 1 : round2(xNum),
+              y: Number.isNaN(yNum) ? 0 : round2(yNum),
+              subject: String(xv).slice(0, 12),
+              A: Number.isNaN(yNum) ? 0 : round2(yNum),
+              name_treemap: String(xv).slice(0, 12),
+              size: Number.isNaN(yNum) ? 1 : Math.abs(round2(yNum)),
+            };
+          });
+      }
+
+      const acc: Record<string, { total: number; count: number; rowCount: number }> = {};
 
       rawData.forEach((row) => {
         if (!row) return;
-        
-        // Defensively parse values
-        const key = String(row[xAxisKey] !== undefined && row[xAxisKey] !== null ? row[xAxisKey] : 'Unknown');
-        let val = 0;
-        if (row[yAxisKey] !== undefined && row[yAxisKey] !== null) {
-          val = typeof row[yAxisKey] === 'number' ? row[yAxisKey] : parseFloat(String(row[yAxisKey]));
-          if (isNaN(val)) val = 0;
+        const rawKey = row[xAxisKey];
+        const keyStr =
+          rawKey !== undefined && rawKey !== null && rawKey !== ''
+            ? isDateX
+              ? String(rawKey).slice(0, 10)
+              : String(rawKey)
+            : '(Missing)';
+        if (!acc[keyStr]) {
+          acc[keyStr] = { total: 0, count: 0, rowCount: 0 };
         }
-
-        if (!acc[key]) {
-          acc[key] = { total: 0, count: 0 };
-        }
-        acc[key].total += val;
-        acc[key].count += 1;
+        acc[keyStr].rowCount += 1;
+        const rawVal = row[yAxisKey];
+        if (rawVal === undefined || rawVal === null || rawVal === '') return;
+        const val = typeof rawVal === 'number' ? rawVal : parseFloat(String(rawVal));
+        if (Number.isNaN(val)) return;
+        acc[keyStr].total += val;
+        acc[keyStr].count += 1;
       });
+
+      const isDiscrete =
+        String(chartType).toLowerCase().includes('bar') ||
+        String(chartType).toLowerCase().includes('pie') ||
+        String(chartType).toLowerCase().includes('donut') ||
+        String(chartType).toLowerCase().includes('funnel');
+
+      const aggMode: 'sum' | 'mean' | 'count' =
+        explicitAggregation || (isDiscrete ? 'sum' : 'mean');
 
       const formatted = Object.keys(acc).map((key, idx) => {
         const record = acc[key];
-        // Defensive fallback if a key resolution goes out of bounds
-        if (!record) {
-          return {
-            name: key,
-            [xAxisKey]: key,
-            [yAxisKey]: 0,
-            total: 0,
-            count: 0,
-            value: 0,
-            x: idx + 1,
-            y: 0,
-            profit: 0,
-            tax: 0,
-            subject: key.slice(0, 8),
-            A: 0,
-            fullMark: 150,
-            name_treemap: key.slice(0, 10),
-            size: 10,
-            waterfall_base: 0,
-            waterfall_change: 0,
-            waterfall_color: '#ef4444',
-            Value1: 0,
-            Value2: 0
-          };
-        }
-
-        const totalCount = record.count || 0;
-        const totalSum = record.total || 0;
-        const average = totalCount > 0 ? totalSum / totalCount : 0;
-        
-        const isDiscrete = String(chartType).toLowerCase().includes('bar') || 
-                           String(chartType).toLowerCase().includes('pie') || 
-                           String(chartType).toLowerCase().includes('funnel');
-
-        const val = isDiscrete ? totalSum : average;
+        const rawVal =
+          aggMode === 'count'
+            ? record.rowCount
+            : aggMode === 'mean'
+            ? record.count > 0
+              ? record.total / record.count
+              : 0
+            : record.total;
+        const val = round2(rawVal);
 
         return {
           name: key,
           [xAxisKey]: key,
           [yAxisKey]: val,
-          total: totalSum,
-          count: totalCount,
+          total: round2(record.total),
+          count: record.rowCount,
           value: val,
-          // Helper keys for other chart formats
           x: idx + 1,
           y: val,
-          profit: Math.round(val * 0.8),
-          tax: Math.round(val * 0.05),
-          subject: key.slice(0, 8),
+          subject: key.slice(0, 12),
           A: val,
-          fullMark: 150,
-          name_treemap: key.slice(0, 10),
-          size: Math.abs(val) || 10,
-          waterfall_base: val * 0.9,
-          waterfall_change: val * 0.1,
-          waterfall_color: '#10b981',
-          Value1: Math.round(val * 0.6),
-          Value2: Math.round(val * 0.4)
+          name_treemap: key.slice(0, 14),
+          size: Math.abs(val),
         };
       });
 
-      if (xAxisKey === dateCol) {
-        return formatted.sort((a, b) => new Date(a.name).getTime() - new Date(b.name).getTime()).slice(0, 30);
+      if (isDateX) {
+        return formatted
+          .sort((a, b) => new Date(a.name).getTime() - new Date(b.name).getTime())
+          .slice(0, 60);
       }
       return formatted.sort((a, b) => b.value - a.value);
-    } catch (err) {
-      // Left completely clean and empty so no redundant messages print to console
+    } catch {
       return [];
     }
   };
 
   // 2. Guarded component wrapper helper
   const getWidgetData = (widget: any) => {
-    // Exit instantly and silently if fields are not fully assigned by the user yet
     if (!widget || !widget.xAxisKey || !widget.yAxisKey) {
       return [];
     }
-    
-    let recordsToAggregate = records;
+
+    let recordsToAggregate = dashboardFilter ? visibleData : records;
     if (activeFilter && activeFilter.column !== widget.xAxisKey) {
       recordsToAggregate = filteredRecords;
     }
-    const baseData = getAggregatedChartData(recordsToAggregate, widget.xAxisKey, widget.yAxisKey, widget.type);
+    const baseData = getAggregatedChartData(
+      recordsToAggregate,
+      widget.xAxisKey,
+      widget.yAxisKey,
+      widget.type,
+      widget.type === 'scatter' ? 'none' : (widget.aggregation || parseWidgetAggregation(widget.filters_json))
+    );
 
     // Overlay forecasting if active
     if (forecastActive && widget.xAxisColumn === dateCol && forecastProjection.length > 0) {
@@ -1021,8 +1276,8 @@ export const DashboardView: React.FC = () => {
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey="name" stroke="#64748b" fontSize={9} tickLine={false} />
-              <YAxis stroke="#64748b" fontSize={9} tickLine={false} />
-              <Tooltip contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
+              <YAxis stroke="#64748b" fontSize={9} tickLine={false} tickFormatter={formatChartValue} />
+              <Tooltip formatter={(value: any, name: any) => [formatChartValue(value), name]} contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
               <Area
                 type={lineType}
@@ -1038,7 +1293,7 @@ export const DashboardView: React.FC = () => {
                   }
                 }}
               >
-                {widget.showLabels && <LabelList dataKey="value" position="top" fill="#64748b" fontSize={8} />}
+                {widget.showLabels && <LabelList dataKey="value" formatter={formatChartValue} position="top" fill="#64748b" fontSize={8} />}
               </Area>
               {forecastActive && widget.xAxisColumn === dateCol && (
                 <>
@@ -1071,8 +1326,8 @@ export const DashboardView: React.FC = () => {
             <BarChart data={data}>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey="name" stroke="#64748b" fontSize={9} tickLine={false} />
-              <YAxis stroke="#64748b" fontSize={9} tickLine={false} />
-              <Tooltip contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
+              <YAxis stroke="#64748b" fontSize={9} tickLine={false} tickFormatter={formatChartValue} />
+              <Tooltip formatter={(value: any, name: any) => [formatChartValue(value), name]} contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
               <Bar
                 dataKey="value"
@@ -1081,7 +1336,7 @@ export const DashboardView: React.FC = () => {
                 radius={[4, 4, 0, 0]}
                 onClick={(entry) => toggleFilter(widget.xAxisColumn, entry.name)}
               >
-                {widget.showLabels && <LabelList dataKey="value" position="top" fill="#64748b" fontSize={8} />}
+                {widget.showLabels && <LabelList dataKey="value" formatter={formatChartValue} position="top" fill="#64748b" fontSize={8} />}
                 {data.map((entry, index) => (
                   <Cell
                     key={`cell-${index}`}
@@ -1100,8 +1355,8 @@ export const DashboardView: React.FC = () => {
             <LineChart data={data}>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey="name" stroke="#64748b" fontSize={9} tickLine={false} />
-              <YAxis stroke="#64748b" fontSize={9} tickLine={false} />
-              <Tooltip contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
+              <YAxis stroke="#64748b" fontSize={9} tickLine={false} tickFormatter={formatChartValue} />
+              <Tooltip formatter={(value: any, name: any) => [formatChartValue(value), name]} contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
               <Line
                 type={lineType}
@@ -1115,7 +1370,7 @@ export const DashboardView: React.FC = () => {
                   }
                 }}
               >
-                {widget.showLabels && <LabelList dataKey="value" position="top" fill="#64748b" fontSize={8} />}
+                {widget.showLabels && <LabelList dataKey="value" formatter={formatChartValue} position="top" fill="#64748b" fontSize={8} />}
               </Line>
               {forecastActive && widget.xAxisColumn === dateCol && (
                 <>
@@ -1165,7 +1420,7 @@ export const DashboardView: React.FC = () => {
                   />
                 ))}
               </Pie>
-              <Tooltip contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
+              <Tooltip formatter={(value: any, name: any) => [formatChartValue(value), name]} contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
             </PieChart>
           </ResponsiveContainer>
@@ -1175,11 +1430,11 @@ export const DashboardView: React.FC = () => {
           <ResponsiveContainer width="100%" height="100%">
             <ScatterChart margin={{ top: 10, right: 10, bottom: 10, left: 10 }}>
               <CartesianGrid stroke={gridColor} />
-              <XAxis type="number" dataKey="x" name={widget.xAxisColumn} stroke="#64748b" fontSize={9} tickLine={false} />
-              <YAxis type="number" dataKey="y" name={widget.yAxisColumn} stroke="#64748b" fontSize={9} tickLine={false} />
-              <Tooltip cursor={{ strokeDasharray: '3 3' }} contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
+              <XAxis type="number" dataKey="x" name={widget.xAxisColumn} stroke="#64748b" fontSize={9} tickLine={false} tickFormatter={formatChartValue} />
+              <YAxis type="number" dataKey="y" name={widget.yAxisColumn} stroke="#64748b" fontSize={9} tickLine={false} tickFormatter={formatChartValue} />
+              <Tooltip formatter={(value: any, name: any) => [formatChartValue(value), name]} cursor={{ strokeDasharray: '3 3' }} contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
-              <Scatter name="Data Nodes" data={data} fill={mainColor} />
+              <Scatter name={`${widget.xAxisColumn} vs ${widget.yAxisColumn}`} data={data} fill={mainColor} />
             </ScatterChart>
           </ResponsiveContainer>
         );
@@ -1189,15 +1444,13 @@ export const DashboardView: React.FC = () => {
             <ComposedChart data={data}>
               <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
               <XAxis dataKey="name" stroke="#64748b" fontSize={8} tickLine={false} />
-              <YAxis yAxisId="left" stroke={mainColor} fontSize={9} tickLine={false} />
-              <YAxis yAxisId="right" orientation="right" stroke="#10b981" fontSize={9} tickLine={false} />
-              <Tooltip contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
+              <YAxis stroke={mainColor} fontSize={9} tickLine={false} tickFormatter={formatChartValue} />
+              <Tooltip formatter={(value: any, name: any) => [formatChartValue(value), name]} contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
               <Legend wrapperStyle={{ fontSize: 10 }} />
               <Bar
-                yAxisId="left"
-                dataKey="profit"
+                dataKey="value"
                 fill={mainColor}
-                name="Gross Income/Profit"
+                name={widget.yAxisColumn}
                 barSize={20}
                 radius={[4, 4, 0, 0]}
                 onClick={(entry) => toggleFilter(widget.xAxisColumn, entry.name)}
@@ -1210,7 +1463,7 @@ export const DashboardView: React.FC = () => {
                   />
                 ))}
               </Bar>
-              <Line yAxisId="right" type={lineType} dataKey="tax" stroke="#10b981" strokeWidth={2} name="Tax 5%" dot={{ r: 2 }} />
+              <Line type={lineType} dataKey="value" stroke="#10b981" strokeWidth={2} name={`${widget.yAxisColumn} (trend)`} dot={{ r: 2 }} />
             </ComposedChart>
           </ResponsiveContainer>
         );
@@ -1294,17 +1547,9 @@ export const DashboardView: React.FC = () => {
         );
       case 'barstacked':
         return (
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data}>
-              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-              <XAxis dataKey="name" stroke="#64748b" fontSize={9} tickLine={false} />
-              <YAxis stroke="#64748b" fontSize={9} tickLine={false} />
-              <Tooltip contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
-              <Bar dataKey="Value1" stackId="a" fill={mainColor} name="Primary Metrics" />
-              <Bar dataKey="Value2" stackId="a" fill={palette[2] || '#34d399'} name="Secondary Metrics" />
-            </BarChart>
-          </ResponsiveContainer>
+          <div className="flex flex-col items-center justify-center h-full w-full bg-slate-50 rounded-xl p-4 border border-slate-200 text-center text-xs text-slate-500">
+            Stacked bar requires a second series column. Select Clustered Bar or another single-metric view.
+          </div>
         );
       case 'linestepped':
         return (
@@ -1346,20 +1591,9 @@ export const DashboardView: React.FC = () => {
         );
       case 'waterfall':
         return (
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data}>
-              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-              <XAxis dataKey="name" stroke="#64748b" fontSize={9} tickLine={false} />
-              <YAxis stroke="#64748b" fontSize={9} tickLine={false} />
-              <Tooltip contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', color: '#0f172a', fontSize: 11 }} />
-              <Bar dataKey="waterfall_base" stackId="a" fill="transparent" />
-              <Bar dataKey="waterfall_change" stackId="a" radius={[2, 2, 0, 0]}>
-                {data.map((entry, index) => (
-                  <Cell key={`cell-${index}`} fill={entry.waterfall_color} />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
+          <div className="flex flex-col items-center justify-center h-full w-full bg-slate-50 rounded-xl p-4 border border-slate-200 text-center text-xs text-slate-500">
+            Waterfall chart requires explicit delta/variance columns. Select Bar or Line to view actual values.
+          </div>
         );
       case 'card':
         const sum = data.reduce((acc, curr) => acc + (Number((curr as any)[widget.yAxisColumn]) || 0), 0);
@@ -1383,70 +1617,56 @@ export const DashboardView: React.FC = () => {
   };
 
   const renderWidgetHeader = (widget: Widget) => (
-    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 mb-4">
-      <h4 className="text-xs font-bold text-slate-900 tracking-tight">{widget.title}</h4>
-      <div className="flex items-center space-x-2.5">
-        <button
-          onClick={() => removeWidget(widget.id)}
-          className="text-slate-400 hover:text-rose-500 transition-colors cursor-pointer"
-          title="Remove Widget"
-        >
-          <Trash className="h-3.5 w-3.5" />
-        </button>
+      <div className="flex items-center justify-between border-b border-slate-100 pb-2.5 mb-4">
+        <h4 className="text-xs font-bold text-slate-900 tracking-tight">{widget.title}</h4>
+        {canEditData && (
+          <div className="flex items-center space-x-2.5">
+            <button
+              onClick={() => removeWidget(widget.id)}
+              className="text-slate-400 hover:text-rose-500 transition-colors cursor-pointer"
+              title="Remove Widget"
+            >
+              <Trash className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
 
   const selectedWidget = widgets.find(w => w.id === selectedWidgetId);
 
-  const branchWidget = widgets.find(w => w.id === 'branch');
-  const productLineWidget = widgets.find(w => w.id === 'product_line');
-  const timelineWidget = widgets.find(w => w.id === 'timeline');
-  const cityWidget = widgets.find(w => w.id === 'city');
   const customWidgets = widgets.filter(
     (w) => !['branch', 'product_line', 'timeline', 'city'].includes(w.id)
   );
 
-  const displayCols = useMemo(() => {
-    return allColumns.slice(0, 6);
-  }, [allColumns]);
-
-  // Conversational NLQ Submit Handler
+  // Conversational NLQ Submit Handler (reuses grounded helper, guards duplicates)
   const handleNlpQuerySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nlpQuery.trim() || !selectedDatasetUuid || !activeWorkspaceId) return;
-
+    if (!nlpQuery.trim() || !selectedDatasetUuid || !activeWorkspaceId || nlpLoading) return;
     const currentQuery = nlpQuery.trim();
-    setMessages(prev => [...prev, { sender: 'user', text: currentQuery }]);
     setNlpQuery('');
-    setNlpLoading(true);
+    await triggerNlpQueryDirectly(currentQuery);
+  };
 
+  const handleGenerateDatasetSummary = async (forceRefresh: boolean = false) => {
+    if (!selectedDatasetUuid || !activeWorkspaceId || aiSummaryLoading) return;
+    setAiSummaryLoading(true);
     try {
-      const response = await axios.post('/api/v1/query/chat', {
-        session_id: sessionId,
-        message: currentQuery
-      }, {
-        headers: {
-          'X-Workspace-ID': activeWorkspaceId
-        }
+      const res = await axios.get(`/api/v1/datasets/${selectedDatasetUuid}/ai-summary`, {
+        params: { force_refresh: forceRefresh },
+        headers: { 'X-Workspace-ID': String(activeWorkspaceId) },
       });
-      
-      const { answer_text, data, chart_hint } = response.data;
-      setMessages(prev => [...prev, {
-        sender: 'assistant',
-        text: answer_text,
-        chartType: chart_hint,
-        chartData: data
-      }]);
+      setAiSummary(res.data?.summary || null);
+      setAiSummarySource(res.data?.source === 'deterministic' ? 'deterministic' : 'ai');
+      setAiSummaryLimitations(res.data?.limitations || []);
+      setAiStructuredInsights(res.data?.structured_insights || null);
     } catch (err: any) {
-      console.error('Copilot query failed:', err);
-      const errMsg = err.response?.data?.detail || err.message || 'Connection error.';
-      setMessages(prev => [...prev, {
-        sender: 'assistant',
-        text: `Error: ${errMsg}`
-      }]);
+      setAiSummary(err?.response?.data?.detail || 'Summary service is currently unavailable.');
+      setAiSummarySource(null);
+      setAiSummaryLimitations([]);
+      setAiStructuredInsights(null);
     } finally {
-      setNlpLoading(false);
+      setAiSummaryLoading(false);
     }
   };
   const handleGeneratePptx = async () => {
@@ -1489,87 +1709,13 @@ export const DashboardView: React.FC = () => {
     }
   };
 
-  // ML & AI Narrative Trigger Handlers
-  const triggerForecasting = async () => {
-    if (!selectedDatasetUuid || !activeWorkspaceId) return;
-    setForecastingLoading(true);
-    try {
-      const response = await axios.post('/api/v1/analytics/forecast', {
-        dataset_uuid: selectedDatasetUuid,
-        target_column: totalCol,
-        horizon_days: 30,
-        what_if_growth: whatIfSlider
-      }, {
-        headers: { 'X-Workspace-ID': activeWorkspaceId }
-      });
-      setForecastProjection(response.data.projection);
-      setForecastWhatIf(response.data.what_if_baseline);
-      setForecastActive(true);
-      setInsightsVisible(true);
-    } catch (err) {
-      console.error('Forecasting failed:', err);
-      alert('Failed to execute forecast. Ensure numerical data exists.');
-    } finally {
-      setForecastingLoading(false);
-    }
-  };
-
-  const triggerSegmentation = async () => {
-    if (!selectedDatasetUuid || !activeWorkspaceId) return;
-    setClusteringLoading(true);
-    try {
-      const response = await axios.post('/api/v1/analytics/cluster', {
-        dataset_uuid: selectedDatasetUuid,
-        target_column: totalCol,
-        k: 3
-      }, {
-        headers: { 'X-Workspace-ID': activeWorkspaceId }
-      });
-      setClusterAssignments(response.data.assignments);
-      setSegmentationActive(true);
-      setInsightsVisible(true);
-    } catch (err) {
-      console.error('Clustering failed:', err);
-      alert('Failed to execute customer segmentation.');
-    } finally {
-      setClusteringLoading(false);
-    }
-  };
-
-  const getClusterLabelForValue = (val: any) => {
-    if (!segmentationActive || !clusterAssignments || clusterAssignments.length === 0) return null;
-    const num = Number(val);
-    if (isNaN(num)) return null;
-    const match = clusterAssignments.find(a => Math.abs(a.value - num) < 0.01);
-    return match ? match.label : null;
-  };
-
-  const handleWhatIfSliderChange = (val: number) => {
-    setWhatIfSlider(val);
-    if (forecastActive && selectedDatasetUuid && activeWorkspaceId) {
-      axios.post('/api/v1/analytics/forecast', {
-        dataset_uuid: selectedDatasetUuid,
-        target_column: totalCol,
-        horizon_days: 30,
-        what_if_growth: val
-      }, {
-        headers: { 'X-Workspace-ID': activeWorkspaceId }
-      }).then((response: any) => {
-        setForecastProjection(response.data.projection);
-        setForecastWhatIf(response.data.what_if_baseline);
-      }).catch((err: any) => {
-        console.error('Forecasting slider update failed:', err);
-      });
-    }
-  };
-
   const handleDownloadPdf = async () => {
     if (!selectedDatasetUuid) return;
     try {
       const response = await axios.post('/api/v1/reports/generate', {
         dataset_uuid: selectedDatasetUuid,
-        title: `Analytics Report - ${activeDataset?.filename}`,
-        custom_notes: "Generated from the corporate Pro Sales Dashboard."
+        title: `Analytics Report - ${activeDataset?.filename || 'Dataset'}`,
+        custom_notes: "Generated from the Datalyze AI Analytics Dashboard."
       }, {
         responseType: 'blob'
       });
@@ -1579,7 +1725,7 @@ export const DashboardView: React.FC = () => {
       const downloadUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = downloadUrl;
-      link.setAttribute('download', `sales_report_${selectedDatasetUuid}.${fileExtension}`);
+      link.setAttribute('download', `dataset_report_${selectedDatasetUuid}.${fileExtension}`);
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -1591,89 +1737,81 @@ export const DashboardView: React.FC = () => {
   };
 
   const handleDownloadCSV = async () => {
-    if (!selectedDatasetUuid || !activeWorkspaceId) return;
+    if (!activeDataset) return;
     try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get('/api/v1/dashboard/download-csv', {
-        params: { dataset_uuid: selectedDatasetUuid },
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'X-Workspace-ID': activeWorkspaceId
+      await downloadDatasetFile(activeDataset.uuid, activeDataset.filename);
+    } catch (err: any) {
+      console.error('Failed to download dataset file:', err);
+      alert('Failed to download dataset file: ' + (err?.message || 'Server error.'));
+    }
+  };
+
+  const handleConfirmInteractiveExport = async () => {
+    if (!activeDataset || !activeWorkspaceId || interactiveExporting) return;
+    setInteractiveExporting(true);
+    setInteractiveExportStatus(null);
+    try {
+      const response = await axios.post(
+        '/api/v1/dashboard/export-interactive-html',
+        {
+          dataset_uuid: activeDataset.uuid,
+          chart_overrides: chartConfigs.length > 0 ? chartConfigs : undefined,
+          ai_insight_text: aiSummary || undefined,
+          ai_insight_source: aiSummarySource || undefined,
+          forecast_snapshot: wbForecastSnapshot || undefined,
+          clustering_snapshot: wbClusteringSnapshot || undefined,
         },
-        responseType: 'blob'
-      });
-      const blob = new Blob([response.data], { type: 'text/csv' });
-      const downloadUrl = window.URL.createObjectURL(blob);
+        {
+          headers: { 'X-Workspace-ID': String(activeWorkspaceId) },
+          responseType: 'blob',
+          timeout: 60000,
+        }
+      );
+      const disposition = String(response.headers['content-disposition'] || '');
+      const nameMatch = disposition.match(/filename="?([^";]+)"?/i);
+      const stem = activeDataset.filename.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9._-]+/g, '_') || 'dataset';
+      const fallbackDate = new Date().toISOString().slice(0, 10);
+      const filename = nameMatch?.[1] || `${stem}_dashboard_${fallbackDate}.html`;
+
+      const blob = new Blob([response.data], { type: 'text/html;charset=utf-8' });
+      const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = downloadUrl;
-      link.setAttribute('download', 'healed_dataset.csv');
+      link.href = url;
+      link.setAttribute('download', filename);
       document.body.appendChild(link);
       link.click();
       link.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+      window.URL.revokeObjectURL(url);
+
+      setShowInteractiveExportModal(false);
+      setInteractiveExportStatus({
+        tone: 'success',
+        message: `Exported portable interactive dashboard "${filename}". Open it directly in Chrome or Edge — works completely offline.`,
+      });
     } catch (err: any) {
-      console.error('Failed to download healed CSV:', err);
-      alert('Failed to download healed CSV: ' + (err.message || 'Server error.'));
-    }
-  };
-
-  const handleRevertSimulation = async () => {
-    setGrowthRate(15);
-    setAttritionRate(5);
-    setWhatIfSlider(0);
-    setForecastActive(false);
-    setForecastProjection([]);
-    setForecastWhatIf([]);
-    setActiveFilter(null); // clear filters too for clean revert
-    setActiveBranchFilter(null);
-    setKpiLabels({ sales: "Total Sales Volume", profit: "Gross Profit", tax: "Tax (VAT 5%)" });
-    
-    if (selectedDatasetUuid) {
-      setRecordsLoading(true);
-      try {
-        const data = await getDatasetRecords(selectedDatasetUuid);
-        setRecords(data);
-      } catch (err) {
-        console.error('Failed to reload dataset records:', err);
-      } finally {
-        setRecordsLoading(false);
+      let detail = 'Failed to export interactive dashboard.';
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const text = await err.response.data.text();
+          const parsed = JSON.parse(text);
+          if (parsed?.detail) detail = parsed.detail;
+        } catch {}
+      } else if (err?.response?.data?.detail) {
+        detail = err.response.data.detail;
+      } else if (err?.message) {
+        detail = err.message;
       }
+      setInteractiveExportStatus({ tone: 'error', message: detail });
+    } finally {
+      setInteractiveExporting(false);
     }
   };
 
-  // Fetch AI narratives when dataset and records load
+  // Narratives are only fetched when explicitly requested (never auto-fired on every load)
   useEffect(() => {
-    if (selectedDatasetUuid && activeWorkspaceId && records.length > 0) {
-      setNarratives({});
-      setNarrativesLoading(true);
-      
-      const columns_metadata: Record<string, any> = {};
-      allColumns.forEach(col => {
-        columns_metadata[col] = activeDataset?.health_report?.columns[col]?.type || 'object';
-      });
-      
-      axios.post('/api/v1/analytics/narrate', {
-        columns_metadata: columns_metadata,
-        chart_data: records.slice(0, 10).map(r => ({
-          [totalCol]: r[totalCol],
-          [profitCol]: r[profitCol]
-        }))
-      }, {
-        headers: { 'X-Workspace-ID': activeWorkspaceId }
-      }).then((response: any) => {
-        setNarratives({
-          general: response.data.narrative
-        });
-      }).catch((err: any) => {
-        console.error('Failed to generate narratives:', err);
-        setNarratives({
-          general: 'AI Insight Narrator offline. Please check LLM engine connection settings.'
-        });
-      }).finally(() => {
-        setNarrativesLoading(false);
-      });
-    }
-  }, [selectedDatasetUuid, activeWorkspaceId, records, allColumns, activeDataset, totalCol, profitCol]);
+    setNarratives({});
+    setNarrativesLoading(false);
+  }, [selectedDatasetUuid, activeWorkspaceId]);
 
   if (activeDataset && recordsLoading) {
     return (
@@ -1718,98 +1856,140 @@ export const DashboardView: React.FC = () => {
 
   const renderDynamicChart = (config: CustomChartConfig) => {
     if (!config) return null;
-    const { chartType, xAxisColumn, yAxisColumn } = config;
-    
+    const { chartType, xAxisColumn, yAxisColumn, aggregation } = config;
+    const isDateX = dtCols.includes(xAxisColumn) || xAxisColumn === dateCol;
+    const isNumX = numCols.includes(xAxisColumn) || (allColumns.includes(xAxisColumn) && activeDataset?.health_report?.columns?.[xAxisColumn]?.inferred_type === 'numeric');
+    const isNumY = numCols.includes(yAxisColumn) || (allColumns.includes(yAxisColumn) && activeDataset?.health_report?.columns?.[yAxisColumn]?.inferred_type === 'numeric');
+
+    const effectiveAgg: 'sum' | 'mean' | 'count' | 'none' =
+      aggregation ||
+      (chartType === 'Scatter-Heatmap Grid' || chartType === 'Interactive Tabular Grid Matrix'
+        ? 'none'
+        : chartType === 'Donut Ring Chart' && !isNumY
+        ? 'count'
+        : chartType === 'Line' || chartType === 'Smooth Area'
+        ? 'sum'
+        : isNumY
+        ? 'sum'
+        : 'count');
+
+    const chartData = getAggregatedChartData(
+      visibleData,
+      xAxisColumn,
+      yAxisColumn,
+      chartType,
+      effectiveAgg
+    );
+
+    if (!chartData || chartData.length === 0) {
+      return (
+        <div className="flex flex-col items-center justify-center h-full w-full bg-slate-50 border border-dashed border-slate-200 rounded-xl p-4 text-center text-xs text-slate-500">
+          No compatible data available for <strong>{humanizeColumnName(yAxisColumn)}</strong> by <strong>{humanizeColumnName(xAxisColumn)}</strong>.
+        </div>
+      );
+    }
+
+    const aggLabel =
+      effectiveAgg === 'mean'
+        ? `Avg ${humanizeColumnName(yAxisColumn)}`
+        : effectiveAgg === 'count'
+        ? 'Count'
+        : effectiveAgg === 'sum'
+        ? formatTotalLabel(yAxisColumn)
+        : humanizeColumnName(yAxisColumn);
+
     switch (chartType) {
       case 'Radial Speedometer Gauge':
         return (
           <ResponsiveContainer width="100%" height="100%">
-            <RadialBarChart 
-              cx="50%" cy="50%" innerRadius="30%" outerRadius="80%" barSize={10} 
-              data={visibleData}
-              onClick={(state) => {
-                if (state && state.activeTooltipIndex !== undefined) {
-                  const clickedRow = visibleData[state.activeTooltipIndex];
-                  if (clickedRow) {
-                    setDashboardFilter({
-                      key: xAxisColumn,
-                      value: clickedRow[xAxisColumn]
-                    });
-                  }
-                }
-              }}
+            <RadialBarChart
+              cx="50%"
+              cy="50%"
+              innerRadius="25%"
+              outerRadius="80%"
+              barSize={12}
+              data={chartData.slice(0, 6)}
             >
-              <RadialBar dataKey={yAxisColumn} name={yAxisColumn} fill="#3b82f6" />
-              <Legend iconSize={10} layout="vertical" verticalAlign="middle" align="right" />
-              <Tooltip />
+              <RadialBar dataKey="value" name={aggLabel}>
+                {chartData.slice(0, 6).map((_, idx) => (
+                  <Cell key={idx} fill={DISTINCT_SERIES_COLORS[idx % DISTINCT_SERIES_COLORS.length]} />
+                ))}
+              </RadialBar>
+              <Legend iconSize={10} layout="vertical" verticalAlign="middle" align="right" wrapperStyle={{ fontSize: 10 }} />
+              <Tooltip formatter={(val: any) => [formatChartValue(val), aggLabel]} />
             </RadialBarChart>
           </ResponsiveContainer>
         );
       case 'Bar':
         return (
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart 
-              data={visibleData}
+            <BarChart
+              data={chartData.slice(0, 20)}
+              margin={{ top: 8, right: 8, bottom: 16, left: 4 }}
               onClick={(state) => {
                 if (state && state.activeLabel) {
-                  setDashboardFilter({
-                    key: xAxisColumn,
-                    value: state.activeLabel
-                  });
+                  setDashboardFilter({ key: xAxisColumn, value: state.activeLabel });
                 }
               }}
             >
-              <CartesianGrid stroke="#f1f5f9" />
-              <XAxis dataKey={xAxisColumn} stroke="#94a3b8" fontSize={9} />
-              <YAxis stroke="#94a3b8" fontSize={9} />
-              <Tooltip />
-              <Legend />
-              <Bar dataKey={yAxisColumn} name={yAxisColumn} fill="#3b82f6" radius={[4, 4, 0, 0]} />
+              <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+              <XAxis
+                dataKey="name"
+                stroke="#64748b"
+                fontSize={10}
+                tickLine={false}
+                interval={0}
+                angle={chartData.length > 6 ? -25 : 0}
+                textAnchor={chartData.length > 6 ? 'end' : 'middle'}
+              />
+              <YAxis stroke="#64748b" fontSize={10} tickLine={false} tickFormatter={formatChartValue} />
+              <Tooltip
+                formatter={(val: any) => [formatChartValue(val), aggLabel]}
+                contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', borderRadius: 8, fontSize: 11 }}
+              />
+              <Bar dataKey="value" name={aggLabel} radius={[4, 4, 0, 0]}>
+                {chartData.slice(0, 20).map((_, idx) => (
+                  <Cell key={idx} fill={DISTINCT_SERIES_COLORS[idx % DISTINCT_SERIES_COLORS.length]} />
+                ))}
+              </Bar>
             </BarChart>
           </ResponsiveContainer>
         );
       case 'Line':
         return (
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart 
-              data={visibleData}
+            <LineChart
+              data={chartData}
+              margin={{ top: 8, right: 12, bottom: 12, left: 4 }}
               onClick={(state) => {
-                if (state && state.activeLabel) {
-                  setDashboardFilter({
-                    key: xAxisColumn,
-                    value: state.activeLabel
-                  });
+                if (state && state.activeLabel && !isDateX) {
+                  setDashboardFilter({ key: xAxisColumn, value: state.activeLabel });
                 }
               }}
             >
               <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-              <XAxis dataKey={xAxisColumn} stroke="#94a3b8" fontSize={9} />
-              <YAxis stroke="#94a3b8" fontSize={9} />
-              <Tooltip />
-              <Legend />
-              <Line type="monotone" dataKey={yAxisColumn} name={yAxisColumn} stroke="#10b981" strokeWidth={2.5} dot={{ r: 3 }} />
+              <XAxis dataKey="name" stroke="#64748b" fontSize={9} tickLine={false} />
+              <YAxis stroke="#64748b" fontSize={10} tickLine={false} tickFormatter={formatChartValue} />
+              <Tooltip
+                formatter={(val: any) => [formatChartValue(val), aggLabel]}
+                contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', borderRadius: 8, fontSize: 11 }}
+              />
+              <Line type="monotone" dataKey="value" name={aggLabel} stroke="#059669" strokeWidth={2} dot={{ r: 2.5 }} />
             </LineChart>
           </ResponsiveContainer>
         );
       case 'Smooth Area':
         return (
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart 
-              data={visibleData}
-              onClick={(state) => {
-                if (state && state.activeLabel) {
-                  setDashboardFilter({
-                    key: xAxisColumn,
-                    value: state.activeLabel
-                  });
-                }
-              }}
-            >
+            <AreaChart data={chartData} margin={{ top: 8, right: 12, bottom: 12, left: 4 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-              <XAxis dataKey={xAxisColumn} stroke="#94a3b8" fontSize={9} />
-              <YAxis stroke="#94a3b8" fontSize={9} />
-              <Tooltip />
-              <Area type="monotone" dataKey={yAxisColumn} name={yAxisColumn} stroke="#8b5cf6" fill="#c084fc" fillOpacity={0.3} />
+              <XAxis dataKey="name" stroke="#64748b" fontSize={9} tickLine={false} />
+              <YAxis stroke="#64748b" fontSize={10} tickLine={false} tickFormatter={formatChartValue} />
+              <Tooltip
+                formatter={(val: any) => [formatChartValue(val), aggLabel]}
+                contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', borderRadius: 8, fontSize: 11 }}
+              />
+              <Area type="monotone" dataKey="value" name={aggLabel} stroke="#0D9488" fill="#10B981" fillOpacity={0.2} strokeWidth={2} />
             </AreaChart>
           </ResponsiveContainer>
         );
@@ -1817,99 +1997,99 @@ export const DashboardView: React.FC = () => {
         return (
           <ResponsiveContainer width="100%" height="100%">
             <PieChart>
-              <Pie 
-                data={visibleData} 
-                dataKey={yAxisColumn} 
-                nameKey={xAxisColumn} 
-                cx="50%" cy="50%" innerRadius={50} outerRadius={75} fill="#f43f5e" paddingAngle={4} label
-                onClick={(data) => {
-                  if (data && data.name) {
-                    setDashboardFilter({
-                      key: xAxisColumn,
-                      value: data.name
-                    });
+              <Pie
+                data={chartData.slice(0, 10)}
+                dataKey="value"
+                nameKey="name"
+                cx="50%"
+                cy="50%"
+                innerRadius={50}
+                outerRadius={78}
+                paddingAngle={3}
+                onClick={(entry) => {
+                  if (entry && entry.name) {
+                    setDashboardFilter({ key: xAxisColumn, value: entry.name });
                   }
                 }}
               >
-                {visibleData.map((_, idx) => (
-                  <Cell key={`cell-${idx}`} fill={PALETTES.rose[idx % PALETTES.rose.length]} />
+                {chartData.slice(0, 10).map((_, idx) => (
+                  <Cell key={`cell-${idx}`} fill={DISTINCT_SERIES_COLORS[idx % DISTINCT_SERIES_COLORS.length]} />
                 ))}
               </Pie>
-              <Tooltip />
+              <Tooltip
+                formatter={(val: any) => [formatChartValue(val), aggLabel]}
+                contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', borderRadius: 8, fontSize: 11 }}
+              />
+              <Legend wrapperStyle={{ fontSize: 10 }} />
             </PieChart>
           </ResponsiveContainer>
         );
       case 'Scatter-Heatmap Grid':
         return (
           <ResponsiveContainer width="100%" height="100%">
-            <ScatterChart 
-              margin={{ top: 20, right: 20, bottom: 20, left: 10 }}
-              onClick={(state) => {
-                if (state && state.activeTooltipIndex !== undefined) {
-                  const clickedRow = visibleData[state.activeTooltipIndex];
-                  if (clickedRow) {
-                    setDashboardFilter({
-                      key: xAxisColumn,
-                      value: clickedRow[xAxisColumn]
-                    });
-                  }
-                }
-              }}
-            >
+            <ScatterChart margin={{ top: 12, right: 16, bottom: 16, left: 6 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-              <XAxis dataKey={xAxisColumn} name={xAxisColumn} stroke="#94a3b8" fontSize={9} />
-              <YAxis type="number" dataKey={yAxisColumn} name={yAxisColumn} stroke="#94a3b8" fontSize={9} />
-              <Tooltip cursor={{ strokeDasharray: '3 3' }} />
-              <Legend />
-              <Scatter name={config.title || "Scatter Details"} data={visibleData} fill="#8b5cf6" />
+              <XAxis
+                type={isNumX ? 'number' : 'category'}
+                dataKey={isNumX ? 'x' : 'name'}
+                name={humanizeColumnName(xAxisColumn)}
+                stroke="#64748b"
+                fontSize={10}
+                tickFormatter={isNumX ? formatChartValue : undefined}
+              />
+              <YAxis
+                type="number"
+                dataKey="y"
+                name={humanizeColumnName(yAxisColumn)}
+                stroke="#64748b"
+                fontSize={10}
+                tickFormatter={formatChartValue}
+              />
+              <Tooltip
+                cursor={{ strokeDasharray: '3 3' }}
+                formatter={(val: any, name: any) => [formatChartValue(val), name]}
+                contentStyle={{ backgroundColor: '#fff', borderColor: '#e2e8f0', borderRadius: 8, fontSize: 11 }}
+              />
+              <Scatter
+                name={`${humanizeColumnName(xAxisColumn)} vs ${humanizeColumnName(yAxisColumn)}`}
+                data={chartData}
+                fill="#0D9488"
+                fillOpacity={0.75}
+              />
             </ScatterChart>
           </ResponsiveContainer>
         );
       case 'Radar Cluster Web':
         return (
           <ResponsiveContainer width="100%" height="100%">
-            <RadarChart 
-              cx="50%" cy="50%" outerRadius="80%" 
-              data={visibleData}
-              onClick={(state) => {
-                if (state && state.activeTooltipIndex !== undefined) {
-                  const clickedRow = visibleData[state.activeTooltipIndex];
-                  if (clickedRow) {
-                    setDashboardFilter({
-                      key: xAxisColumn,
-                      value: clickedRow[xAxisColumn]
-                    });
-                  }
-                }
-              }}
-            >
-              <PolarGrid stroke="#f1f5f9" />
-              <PolarAngleAxis dataKey={xAxisColumn} stroke="#94a3b8" fontSize={8} />
-              <PolarRadiusAxis stroke="#94a3b8" fontSize={8} />
-              <Radar name={yAxisColumn} dataKey={yAxisColumn} stroke="#0ea5e9" fill="#0ea5e9" fillOpacity={0.6} />
-              <Tooltip />
+            <RadarChart cx="50%" cy="50%" outerRadius="75%" data={chartData.slice(0, 8)}>
+              <PolarGrid stroke="#e2e8f0" />
+              <PolarAngleAxis dataKey="name" stroke="#64748b" fontSize={9} />
+              <PolarRadiusAxis stroke="#64748b" fontSize={8} tickFormatter={formatChartValue} />
+              <Radar name={aggLabel} dataKey="value" stroke="#059669" fill="#10B981" fillOpacity={0.45} />
+              <Tooltip formatter={(val: any) => [formatChartValue(val), aggLabel]} />
             </RadarChart>
           </ResponsiveContainer>
         );
       case 'Interactive Tabular Grid Matrix':
         return (
-          <div className="overflow-x-auto border border-slate-200 rounded-xl mt-3 max-h-[300px] overflow-y-auto">
+          <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-[250px] overflow-y-auto w-full">
             <table className="w-full text-left border-collapse text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase sticky top-0 z-10 font-bold border-b border-slate-200">
                 <tr>
-                  <th className="p-3 bg-slate-50">{xAxisColumn}</th>
-                  <th className="p-3 bg-slate-50">{yAxisColumn}</th>
+                  <th className="p-2.5 bg-slate-50">{humanizeColumnName(xAxisColumn)}</th>
+                  <th className="p-2.5 bg-slate-50">{aggLabel}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
-                {visibleData.slice(0, 15).map((row, idx) => (
-                  <tr 
-                    key={idx} 
-                    onClick={() => setDashboardFilter({ key: xAxisColumn, value: row[xAxisColumn] })}
+                {chartData.slice(0, 20).map((row, idx) => (
+                  <tr
+                    key={idx}
+                    onClick={() => setDashboardFilter({ key: xAxisColumn, value: row.name })}
                     className="hover:bg-slate-50 transition-colors cursor-pointer"
                   >
-                    <td className="p-3 truncate font-bold text-slate-900">{row[xAxisColumn]}</td>
-                    <td className="p-3 font-semibold">{row[yAxisColumn]}</td>
+                    <td className="p-2.5 font-semibold text-slate-900">{row.name}</td>
+                    <td className="p-2.5 tabular-nums">{formatChartValue(row.value)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1917,7 +2097,11 @@ export const DashboardView: React.FC = () => {
           </div>
         );
       default:
-        return <div>Unknown chart style</div>;
+        return (
+          <div className="text-xs text-slate-500 bg-slate-50 rounded-xl p-4">
+            Unsupported chart style. Select another style from the visualization editor.
+          </div>
+        );
     }
   };
 
@@ -2009,15 +2193,15 @@ export const DashboardView: React.FC = () => {
       
       {/* What Changed While You Were Away briefing banner */}
       {showDigestBanner && digestItems.length > 0 && (
-        <div className="bg-blue-50 border border-blue-200 text-blue-900 rounded-xl px-5 py-4 mb-4 shadow-sm relative animate-fadeIn flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 font-sans no-export">
+        <div className="bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46] rounded-xl px-5 py-4 mb-4 shadow-sm relative flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 font-sans no-export">
           <div className="space-y-1.5 flex-1">
-            <h4 className="text-xs font-black uppercase tracking-wider flex items-center space-x-1.5 text-blue-950 font-sans">
-              <span>👋 What Changed While You Were Away</span>
+            <h4 className="text-xs font-bold uppercase tracking-wider flex items-center space-x-1.5 text-[#065F46] font-sans">
+              <span>What Changed Since Your Last Visit</span>
             </h4>
             <ul className="space-y-1 list-none pl-0">
               {digestItems.map((item, idx) => (
-                <li key={idx} className="text-xs text-blue-800 flex items-center space-x-1.5 font-medium font-sans">
-                  <span className="w-1.5 h-1.5 bg-blue-450 rounded-full flex-shrink-0"></span>
+                <li key={idx} className="text-xs text-[#047857] flex items-center space-x-1.5 font-medium font-sans">
+                  <span className="w-1.5 h-1.5 bg-[#059669] rounded-full flex-shrink-0"></span>
                   <span>{item.text}</span>
                 </li>
               ))}
@@ -2025,7 +2209,7 @@ export const DashboardView: React.FC = () => {
             <div className="pt-1.5">
               <button 
                 onClick={() => navigate('/insights')}
-                className="text-[10px] text-blue-600 hover:text-blue-800 font-bold underline transition-colors cursor-pointer"
+                className="text-[11px] text-[#059669] hover:text-[#047857] font-bold underline transition-colors cursor-pointer"
               >
                 View Full Workspace Activity
               </button>
@@ -2033,40 +2217,55 @@ export const DashboardView: React.FC = () => {
           </div>
           <button 
             onClick={() => setShowDigestBanner(false)}
-            className="self-start sm:self-center px-2.5 py-1 border border-blue-205 hover:bg-blue-100/80 text-blue-800 rounded-lg text-[10px] font-bold transition-all cursor-pointer font-sans"
+            className="self-start sm:self-center px-2.5 py-1 bg-white border border-[#A7F3D0] hover:bg-emerald-50 text-[#065F46] rounded-lg text-[10px] font-bold transition-all cursor-pointer font-sans"
           >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* Top Header Corporate sales banner */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-sm">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight flex items-center space-x-2">
-            <span className="bg-brand-teal text-white px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider">PRO</span>
-            <span>SALES DASHBOARD</span>
+      {/* Top Header Analytics banner */}
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white border border-slate-200 p-5 rounded-2xl shadow-sm">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center flex-wrap gap-2">
+            <span>Analytics Dashboard</span>
+            {activeDataset?.template_key && (
+              <span className="bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider">
+                Sample Dataset
+              </span>
+            )}
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Corporate Real-Time Insights & Dynamic Cross-Filtering Engine
+          <p className="text-xs text-slate-500 mt-1 flex items-center flex-wrap gap-2">
+            <span>Interactive metrics, charts, and cross-filtering for your selected dataset</span>
+            {activeDataset && recordsMeta.totalRows > 0 && (
+              <span className={`px-2 py-0.5 rounded font-semibold ${recordsMeta.isTruncated ? 'bg-amber-100 text-amber-800' : 'bg-emerald-50 text-emerald-700'}`}>
+                {recordsMeta.isTruncated
+                  ? `Preview: ${recordsMeta.returnedRows.toLocaleString()} of ${recordsMeta.totalRows.toLocaleString()} rows`
+                  : `Full dataset: ${recordsMeta.totalRows.toLocaleString()} rows`}
+              </span>
+            )}
           </p>
         </div>
 
         {/* Dynamic selector & download buttons */}
-        <div className="flex items-center flex-wrap gap-3 w-full md:w-auto">
-          <div className="flex items-center space-x-3">
-            <span className="text-xs font-bold text-slate-500">Workspace Dataset:</span>
+        <div className="flex items-center flex-wrap gap-3 w-full lg:w-auto min-w-0">
+          <div className="flex items-center gap-2 min-w-0 max-w-full">
+            <span className="text-xs font-bold text-slate-500 shrink-0">Workspace Dataset:</span>
             <select
               value={selectedDatasetUuid}
               onChange={(e) => handleDatasetSelectChange(e.target.value, true)}
-              className="bg-white border border-slate-300 text-xs text-brand-teal font-bold rounded-lg px-4 py-2.5 focus:outline-none focus:border-brand-teal transition-all shadow-sm cursor-pointer"
+              title={activeDataset ? activeDataset.filename : 'Select a dataset'}
+              className="bg-white border border-slate-300 text-xs text-brand-teal font-bold rounded-lg px-3 py-2.5 focus:outline-none focus:border-brand-teal transition-all shadow-sm cursor-pointer max-w-[260px] sm:max-w-[340px] truncate"
             >
-              <option value="">-- Select Processed Dataset --</option>
-              {datasets.filter(d => d.filename.toLowerCase().startsWith('healed_')).map((d) => {
-                const label = TEMPLATE_LABELS[d.template_key || ''] || "Productivity & Time Optimization";
+              <option value="">-- Select Dataset --</option>
+              {datasets.map((d) => {
+                const versionTag = d.filename.toLowerCase().startsWith('healed_') ? 'Cleaned' : 'Original';
+                const rowsTag = typeof d.row_count === 'number' ? ` · ${d.row_count.toLocaleString()} rows` : '';
+                const sampleTag = d.template_key ? ' · Sample' : '';
+                const label = TEMPLATE_LABELS[d.template_key || ''] || '';
                 return (
-                  <option key={d.uuid} value={d.uuid}>
-                    {d.filename} ({label})
+                  <option key={d.uuid} value={d.uuid} title={`${d.filename} (${versionTag}${rowsTag}${sampleTag})`}>
+                    {d.filename} [{versionTag}{rowsTag}{sampleTag}]{label ? ` — ${label}` : ''}
                   </option>
                 );
               })}
@@ -2074,11 +2273,24 @@ export const DashboardView: React.FC = () => {
           </div>
 
           {activeDataset && (
-            <div className="flex items-center gap-2 no-export">
+            <div className="flex flex-wrap items-center gap-2 no-export">
+              <button
+                type="button"
+                onClick={() => {
+                  setInteractiveExportStatus(null);
+                  setShowInteractiveExportModal(true);
+                }}
+                disabled={interactiveExporting}
+                className="flex items-center space-x-1.5 px-3.5 py-2.5 bg-[#059669] hover:bg-[#047857] disabled:opacity-60 text-white font-bold text-xs rounded-lg transition-all shadow-sm cursor-pointer"
+                title="Download a self-contained offline Power BI-style interactive HTML dashboard"
+              >
+                {interactiveExporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                <span>Download Interactive Dashboard</span>
+              </button>
               <button
                 type="button"
                 onClick={handleDownloadPdf}
-                className="flex items-center space-x-1.5 px-3.5 py-2.5 bg-brand-teal hover:bg-brand-teal/90 text-white font-bold text-xs rounded-lg transition-all shadow-sm cursor-pointer"
+                className="flex items-center space-x-1.5 px-3.5 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-lg transition-all shadow-sm cursor-pointer"
                 title="Download Health Report PDF"
               >
                 <Download className="h-4 w-4" />
@@ -2087,16 +2299,39 @@ export const DashboardView: React.FC = () => {
               <button
                 type="button"
                 onClick={handleDownloadCSV}
-                className="flex items-center space-x-1.5 px-3.5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition-all shadow-sm cursor-pointer"
-                title="Download the operational data metrics in a clean CSV format"
+                className="flex items-center space-x-1.5 px-3.5 py-2.5 bg-[#0D9488] hover:bg-[#0F766E] text-white font-bold text-xs rounded-lg transition-all shadow-sm cursor-pointer"
+                title={`Download immutable ${activeDataset.filename.toLowerCase().startsWith('healed_') ? 'cleaned' : 'original'} dataset file`}
               >
                 <Download className="h-4 w-4" />
-                <span>Download Healed CSV</span>
+                <span>
+                  Download {activeDataset.filename.toLowerCase().startsWith('healed_') ? 'Cleaned' : 'Original'}
+                  {getFileExtLabel(activeDataset.filename) ? ` (${getFileExtLabel(activeDataset.filename)})` : ''}
+                </span>
               </button>
             </div>
           )}
         </div>
       </div>
+
+      {interactiveExportStatus && (
+        <div
+          role={interactiveExportStatus.tone === 'error' ? 'alert' : 'status'}
+          className={`rounded-xl px-4 py-3 text-xs font-medium flex items-center justify-between gap-3 border no-export ${
+            interactiveExportStatus.tone === 'success'
+              ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <span>{interactiveExportStatus.message}</span>
+          <button
+            type="button"
+            onClick={() => setInteractiveExportStatus(null)}
+            className="text-[11px] font-bold opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {!activeDataset ? (
         /* Welcome empty workspace screen */
@@ -2140,152 +2375,74 @@ export const DashboardView: React.FC = () => {
             </div>
           )}
           
-          {/* Top-Right KPI Cards & Simulation Controls in row */}
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-stretch">
-            
-            {/* KPI Golden-Hued Container */}
-            <div className="lg:col-span-2 bg-amber-50 border border-amber-200 rounded-xl p-5 flex flex-wrap gap-6 items-center shadow-sm relative overflow-hidden">
-              <div className="absolute right-0 top-0 h-full w-32 bg-amber-100/30 transform skew-x-12 translate-x-10 pointer-events-none"></div>
-              
-              <div className="flex-1 min-w-[120px] border-r border-amber-200/80 pr-6">
-                <span className="text-[10px] uppercase font-bold text-amber-700 tracking-wider flex items-center space-x-1">
-                  <DollarSign className="h-3 w-3 flex-shrink-0" />
-                  <input
-                    type="text"
-                    value={kpiLabels.sales}
-                    onChange={(e) => setKpiLabels({...kpiLabels, sales: e.target.value})}
-                    className="bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-amber-500 font-bold uppercase tracking-wider text-amber-700 cursor-pointer w-full text-[10px]"
-                  />
-                </span>
-                <h3 className="text-2xl font-black text-amber-900 tracking-tight block mt-1">
-                  ${totalSalesValue.toLocaleString()}
-                </h3>
-              </div>
-              
-              <div className="flex-1 min-w-[120px] border-r border-amber-200/80 pr-6">
-                <span className="text-[10px] uppercase font-bold text-amber-700 tracking-wider flex items-center space-x-1">
-                  <TrendingUp className="h-3 w-3 flex-shrink-0" />
-                  <input
-                    type="text"
-                    value={kpiLabels.profit}
-                    onChange={(e) => setKpiLabels({...kpiLabels, profit: e.target.value})}
-                    className="bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-amber-500 font-bold uppercase tracking-wider text-amber-700 cursor-pointer w-full text-[10px]"
-                  />
-                </span>
-                <h3 className="text-2xl font-black text-amber-900 tracking-tight block mt-1">
-                  ${grossProfitValue.toLocaleString()}
-                </h3>
-              </div>
-              
-              <div className="flex-1 min-w-[120px]">
-                <span className="text-[10px] uppercase font-bold text-amber-700 tracking-wider flex items-center space-x-1">
-                  <Percent className="h-3 w-3 flex-shrink-0" />
-                  <input
-                    type="text"
-                    value={kpiLabels.tax}
-                    onChange={(e) => setKpiLabels({...kpiLabels, tax: e.target.value})}
-                    className="bg-transparent border-none focus:outline-none focus:ring-1 focus:ring-amber-500 font-bold uppercase tracking-wider text-amber-700 cursor-pointer w-full text-[10px]"
-                  />
-                </span>
-                <h3 className="text-2xl font-black text-amber-900 tracking-tight block mt-1">
-                  ${totalTaxValue.toLocaleString()}
-                </h3>
-              </div>
-            </div>
+          {/* KPI Summary Row (full-width, neutral icons for non-financial metrics, full readable labels) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
+            {[
+              { key: 'sales' as const, col: totalCol, value: totalSalesValue, icon: isCurrencyColumn(totalCol) ? DollarSign : Activity },
+              { key: 'profit' as const, col: profitCol, value: grossProfitValue, icon: isCurrencyColumn(profitCol) ? DollarSign : BarChart3 },
+              { key: 'tax' as const, col: taxCol, value: totalTaxValue, icon: isCurrencyColumn(taxCol) ? DollarSign : Layers },
+            ]
+              .filter((item) => Boolean(item.col))
+              .map(({ key, col, value, icon: Icon }) => {
+                const defaultLabel = formatTotalLabel(col);
+                return (
+                  <div
+                    key={key}
+                    className="bg-white border border-[#E2E8F0] rounded-xl p-5 shadow-card flex flex-col justify-between min-w-0"
+                  >
+                    <div className="flex items-start gap-2">
+                      <span className="p-1.5 rounded-lg bg-[#ECFDF5] text-[#059669] shrink-0">
+                        <Icon className="h-4 w-4" />
+                      </span>
+                      <span className="text-xs font-semibold text-[#64748B] leading-snug break-words">
+                        {kpiLabels[key] || defaultLabel}
+                      </span>
+                    </div>
+                    <h3 className="text-2xl font-bold text-[#0F172A] tracking-tight tabular-nums mt-3">
+                      {formatMetricValue(value, col)}
+                    </h3>
+                  </div>
+                );
+              })}
 
-            {/* Simulation Controls Container */}
-            <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between shadow-sm">
-              <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider flex items-center space-x-1.5">
-                <Sliders className="h-3.5 w-3.5 text-brand-teal" />
-                <span>Sales Simulation Controls</span>
-              </span>
-              <div className="grid grid-cols-2 gap-4 mt-3">
-                <div className="space-y-1">
-                  <span className="text-[9px] text-slate-400 block">Growth Forecast:</span>
-                  <div className="flex items-center space-x-2">
-                    <input
-                      type="range"
-                      min="0"
-                      max="50"
-                      value={growthRate}
-                      onChange={(e) => setGrowthRate(Number(e.target.value))}
-                      className="w-full accent-brand-teal cursor-pointer"
-                    />
-                    <span className="text-xs font-bold text-slate-700 shrink-0">+{growthRate}%</span>
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  <span className="text-[9px] text-slate-400 block">Attrition/Churn:</span>
-                  <div className="flex items-center space-x-2">
-                    <input
-                      type="range"
-                      min="0"
-                      max="20"
-                      value={attritionRate}
-                      onChange={(e) => setAttritionRate(Number(e.target.value))}
-                      className="w-full accent-brand-teal cursor-pointer"
-                    />
-                    <span className="text-xs font-bold text-slate-700 shrink-0">-{attritionRate}%</span>
-                  </div>
-                </div>
+            {/* Dataset Status & Version Card */}
+            <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 shadow-card flex flex-col justify-between min-w-0">
+              <div className="flex items-start gap-2">
+                <span className="p-1.5 rounded-lg bg-slate-100 text-[#0D9488] shrink-0">
+                  <Database className="h-4 w-4" />
+                </span>
+                <span className="text-xs font-semibold text-[#64748B] leading-snug">
+                  Dataset Version &amp; Quality
+                </span>
               </div>
-              <div className="mt-3 pt-2.5 border-t border-slate-100 flex justify-end">
-                <button
-                  type="button"
-                  onClick={handleRevertSimulation}
-                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-750 font-bold text-[9px] rounded-lg transition-all cursor-pointer"
-                  title="Revert all sales simulation values to baseline"
+              <div className="mt-3 flex items-baseline justify-between gap-2 flex-wrap">
+                <h3 className="text-2xl font-bold text-[#0F172A] tabular-nums">
+                  {(activeDataset.row_count ?? recordsMeta.totalRows ?? 0).toLocaleString()} rows
+                </h3>
+                <span
+                  className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                    activeDataset.filename.toLowerCase().startsWith('healed_')
+                      ? 'bg-[#ECFDF5] text-[#059669]'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
                 >
-                  Revert Simulation
-                </button>
-              </div>
-            </div>
-
-            {/* AI Predictive Actions & What-If Simulator */}
-            <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between shadow-sm">
-              <div>
-                <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider flex items-center space-x-1.5">
-                  <Sliders className="h-3.5 w-3.5 text-brand-teal animate-pulse" />
-                  <span>AI Predictive Actions</span>
+                  {activeDataset.filename.toLowerCase().startsWith('healed_') ? 'Cleaned' : 'Original'}
+                  {typeof activeDataset.health_score === 'number' ? ` · ${activeDataset.health_score}/100` : ''}
                 </span>
-                <div className="grid grid-cols-2 gap-2 mt-3">
-                  <button
-                    type="button"
-                    onClick={triggerForecasting}
-                    disabled={forecastingLoading || !selectedDatasetUuid}
-                    className="flex items-center justify-center px-2 py-2 bg-brand-teal hover:bg-brand-teal/90 disabled:bg-brand-teal/50 text-white font-bold text-[9px] rounded-lg transition-all cursor-pointer text-center"
-                  >
-                    {forecastingLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : "Run Forecast"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={triggerSegmentation}
-                    disabled={clusteringLoading || !selectedDatasetUuid}
-                    className="flex items-center justify-center px-2 py-2 bg-indigo-605 hover:bg-indigo-705 disabled:bg-indigo-400 text-white font-bold text-[9px] rounded-lg transition-all cursor-pointer text-center"
-                  >
-                    {clusteringLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : "Segment Customers"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="mt-4 pt-3 border-t border-slate-100 space-y-1.5">
-                <div className="flex justify-between text-[9px] text-slate-400">
-                  <span className="font-semibold">What-If Growth Simulator:</span>
-                  <span className="font-bold text-brand-teal">{whatIfSlider > 0 ? `+${whatIfSlider}` : whatIfSlider}%</span>
-                </div>
-                <input
-                  type="range"
-                  min="-50"
-                  max="50"
-                  value={whatIfSlider}
-                  onChange={(e) => handleWhatIfSliderChange(Number(e.target.value))}
-                  disabled={!forecastActive}
-                  className="w-full accent-brand-teal cursor-pointer disabled:opacity-50"
-                />
               </div>
             </div>
-
           </div>
+
+          {/* Backend-Driven Statistical Analytics & ML Workbench */}
+          {activeWorkspaceId && selectedDatasetUuid && (
+            <AnalyticsWorkbench
+              datasetUuid={selectedDatasetUuid}
+              workspaceId={activeWorkspaceId}
+              canEditData={canEditData}
+              onForecastChange={setWbForecastSnapshot}
+              onClusteringChange={setWbClusteringSnapshot}
+            />
+          )}
 
           {/* Active Cross Filter Indicator Banner */}
           {activeFilter && (
@@ -2319,267 +2476,198 @@ export const DashboardView: React.FC = () => {
               
               {/* Left/Center Area: Masonry grid reporting canvas */}
               <div className="flex-1 space-y-6 w-full transition-all duration-300 ease-in-out">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-brand-border pb-3">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-brand-border pb-3">
                   <h2 className="text-sm font-bold text-brand-teal uppercase tracking-wider flex items-center space-x-2">
                     <FileText className="h-4.5 w-4.5" />
                     <span>Data Analytics Report: {activeDataset.filename}</span>
                   </h2>
+                  {canEditData && (
+                    <button
+                      type="button"
+                      onClick={addCustomWidget}
+                      className="inline-flex items-center space-x-1.5 bg-[#059669] hover:bg-[#047857] text-white font-bold text-xs px-3.5 py-2 rounded-lg shadow-sm transition-colors cursor-pointer no-export shrink-0"
+                    >
+                      <Plus className="h-4 w-4" />
+                      <span>Add Custom Chart Widget</span>
+                    </button>
+                  )}
                 </div>
 
-                {/* Asymmetrical grid layouts */}
-                {/* Asymmetrical grid layouts wrapped in ErrorBoundary */}
+                {/* Schema-Aware Dynamic Visualization Grid wrapped in ErrorBoundary */}
                 <ErrorBoundary>
-                  {templateKey === 'productivity_time' ? (
-                    <div className="space-y-6">
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                        {renderChartCard(0)}
-                        {renderChartCard(1)}
-                        {renderChartCard(2)}
-                      </div>
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        {renderChartCard(3)}
-                        {renderChartCard(4)}
-                      </div>
-                    </div>
-                  ) : templateKey === 'operations_logistics' ? (
-                    <div className="space-y-6">
-                      <div className="w-full">
-                        {renderChartCard(0)}
-                      </div>
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        {renderChartCard(1)}
-                        {renderChartCard(2)}
-                      </div>
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        {renderChartCard(3)}
-                        {renderChartCard(4)}
-                      </div>
-                    </div>
-                  ) : templateKey === 'compliance_audit' ? (
-                    <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-                      <div className="xl:col-span-1 space-y-6">
-                        {renderChartCard(0)}
-                        {renderChartCard(1)}
-                        {renderChartCard(2)}
-                      </div>
-                      <div className="xl:col-span-2 space-y-6">
-                        {renderChartCard(3)}
-                        {renderChartCard(4)}
-                      </div>
-                    </div>
-                  ) : templateKey === 'commercial_revenue' ? (
-                    <div className="space-y-6">
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        {renderChartCard(0)}
-                        {renderChartCard(1)}
-                      </div>
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        {renderChartCard(2)}
-                        {renderChartCard(3)}
-                      </div>
-                      <div className="w-full">
-                        {renderChartCard(4)}
-                      </div>
+                  {chartConfigs.length > 0 ? (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      {chartConfigs.map((_, idx) => renderChartCard(idx))}
                     </div>
                   ) : (
-                    <>
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                        {branchWidget && (
-                          <div
-                            onClick={() => setSelectedWidgetId(branchWidget.id)}
-                            className={`bg-white p-6 rounded-2xl flex flex-col justify-between min-h-[440px] cursor-pointer transition-all ${
-                              selectedWidgetId === branchWidget.id
-                                ? 'border-2 border-brand-teal shadow-md bg-slate-50/20'
-                                : 'border border-slate-200 hover:border-slate-350'
-                            }`}
-                          >
-                            <div>
-                              {renderWidgetHeader(branchWidget)}
-                              <div className="h-44">
-                                {renderWidgetContent(branchWidget)}
-                              </div>
-                            </div>
-                            
-                            {/* Data Matrix Table */}
-                            <div className="space-y-2 mt-4">
-                              <h4 className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">
-                                Data Matrix Table (Top 30 Records)
-                              </h4>
-                              <div className="overflow-x-auto border border-slate-200 rounded-xl max-h-36 overflow-y-auto">
-                                <table className="w-full text-left border-collapse text-[9px]">
-                                  <thead className="bg-slate-50 text-slate-500 uppercase sticky top-0 z-10 font-bold border-b border-slate-200">
-                                    <tr>
-                                      {displayCols.map(col => (
-                                        <th key={col} className="p-1.5 bg-slate-50">{col}</th>
-                                      ))}
-                                      {segmentationActive && (
-                                        <th className="p-1.5 bg-slate-50 text-indigo-600">Segment</th>
-                                      )}
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100 text-slate-700">
-                                    {filteredRecords.slice(0, 30).map((row, idx) => (
-                                      <tr key={idx} className="hover:bg-slate-50 transition-colors">
-                                        {displayCols.map(col => (
-                                          <td key={col} className="p-1.5 truncate max-w-[85px]">
-                                            {row && row[col] !== undefined && row[col] !== null 
-                                              ? (typeof row[col] === 'number' ? Number(row[col]).toLocaleString() : String(row[col]))
-                                              : ""}
-                                          </td>
-                                        ))}
-                                        {segmentationActive && (() => {
-                                          const label = getClusterLabelForValue(row[totalCol]);
-                                          let badgeClass = "bg-slate-100 text-slate-700";
-                                          if (label === "Low Value") badgeClass = "bg-rose-50 border border-rose-250 text-rose-700 font-bold";
-                                          else if (label === "Medium Value") badgeClass = "bg-amber-50 border border-amber-250 text-amber-700 font-bold";
-                                          else if (label?.includes("High") || label?.includes("Premium")) badgeClass = "bg-emerald-50 border border-emerald-250 text-emerald-700 font-bold";
-                                          
-                                          return (
-                                            <td className="p-1.5">
-                                              <span className={`px-1.5 py-0.5 rounded text-[8px] ${badgeClass}`}>
-                                                {label || "Unclassified"}
-                                              </span>
-                                            </td>
-                                          );
-                                        })()}
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            </div>
-                            {renderNarrativeAnalysisCard()}
-                          </div>
-                        )}
-
-                        {productLineWidget && (
-                          <div
-                            onClick={() => setSelectedWidgetId(productLineWidget.id)}
-                            className={`bg-white p-6 rounded-2xl flex flex-col justify-between min-h-[440px] cursor-pointer transition-all ${
-                              selectedWidgetId === productLineWidget.id
-                                ? 'border-2 border-brand-teal shadow-md bg-slate-50/20'
-                                : 'border border-slate-200 hover:border-slate-350'
-                            }`}
-                          >
-                            <div className="flex-1 flex flex-col justify-between">
-                              {renderWidgetHeader(productLineWidget)}
-                              <div className="h-80 w-full flex items-center justify-center">
-                                {renderWidgetContent(productLineWidget)}
-                              </div>
-                            </div>
-                            {renderNarrativeAnalysisCard()}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Row 2 Grid: Timeline Line & City Pie */}
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
-                        {timelineWidget && (
-                          <div
-                            onClick={() => setSelectedWidgetId(timelineWidget.id)}
-                            className={`lg:col-span-2 bg-white p-6 rounded-2xl cursor-pointer transition-all ${
-                              selectedWidgetId === timelineWidget.id
-                                ? 'border-2 border-brand-teal shadow-md bg-slate-50/20'
-                                : 'border border-slate-200 hover:border-slate-350'
-                            }`}
-                          >
-                            {renderWidgetHeader(timelineWidget)}
-                            <div className="h-60">
-                              {renderWidgetContent(timelineWidget)}
-                            </div>
-                            {renderNarrativeAnalysisCard()}
-                          </div>
-                        )}
-
-                        {cityWidget && (
-                          <div
-                            onClick={() => setSelectedWidgetId(cityWidget.id)}
-                            className={`bg-white p-6 rounded-2xl cursor-pointer transition-all ${
-                              selectedWidgetId === cityWidget.id
-                                ? 'border-2 border-brand-teal shadow-md bg-slate-50/20'
-                                : 'border border-slate-200 hover:border-slate-350'
-                            }`}
-                          >
-                            {renderWidgetHeader(cityWidget)}
-                            <div className="h-60 flex items-center justify-center">
-                              {renderWidgetContent(cityWidget)}
-                            </div>
-                            {renderNarrativeAnalysisCard()}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Custom visual frames masonry grid */}
-                      {customWidgets.length > 0 && (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6">
-                          {customWidgets.map((widget) => (
-                            <div
-                              key={widget.id}
-                              onClick={() => setSelectedWidgetId(widget.id)}
-                              className={`bg-white p-6 rounded-2xl flex flex-col justify-between min-h-[380px] cursor-pointer transition-all ${
-                                selectedWidgetId === widget.id
-                                  ? 'border-2 border-brand-teal shadow-md bg-slate-50/20'
-                                  : 'border border-slate-200 hover:border-slate-350'
-                              }`}
-                            >
-                              <div className="flex-1 flex flex-col justify-between">
-                                {renderWidgetHeader(widget)}
-                                <div className="h-60 relative w-full flex items-center justify-center">
-                                  {renderWidgetContent(widget)}
-                                </div>
-                              </div>
-                              {renderNarrativeAnalysisCard()}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </>
+                    <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center text-xs text-slate-500">
+                      No automatic charts could be planned for this dataset schema. Use <strong>Add Custom Chart Widget</strong> to build a custom visualization.
+                    </div>
                   )}
                 </ErrorBoundary>
 
+              {/* Persisted custom widgets rendered across all templates */}
+              {customWidgets.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mt-6">
+                  {customWidgets.map((widget) => (
+                    <div
+                      key={widget.id}
+                      onClick={() => setSelectedWidgetId(widget.id)}
+                      className={`bg-white p-6 rounded-2xl flex flex-col justify-between min-h-[380px] cursor-pointer transition-all ${
+                        selectedWidgetId === widget.id
+                          ? 'border-2 border-brand-teal shadow-md bg-slate-50/20'
+                          : 'border border-slate-200 hover:border-slate-350'
+                      }`}
+                    >
+                      <div className="flex-1 flex flex-col justify-between">
+                        {renderWidgetHeader(widget)}
+                        <div className="h-60 relative w-full flex items-center justify-center">
+                          {renderWidgetContent(widget)}
+                        </div>
+                      </div>
+                      {renderNarrativeAnalysisCard()}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {/* Bottom Area: Interactive AI Query Terminal */}
               <div className="bg-slate-50 text-slate-800 font-mono p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4 mt-6">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
                   <div className="flex items-center space-x-2">
                     <div className="h-3 w-3 rounded-full bg-rose-500"></div>
                     <div className="h-3 w-3 rounded-full bg-amber-500"></div>
                     <div className="h-3 w-3 rounded-full bg-emerald-500"></div>
-                    <span className="text-xs text-slate-500 font-semibold ml-2">DATALYZE-AI-CONSOLE v1.0.0</span>
+                    <span className="text-xs text-slate-500 font-semibold ml-2">DATALYZE AI ANALYST</span>
+                    {activeDataset && (
+                      <span className="text-[10px] font-sans bg-white border border-slate-200 text-slate-600 px-2 py-0.5 rounded">
+                        Dataset: {activeDataset.filename}
+                      </span>
+                    )}
                   </div>
-                  <span className="text-[10px] bg-slate-200 text-slate-600 px-2 py-0.5 rounded font-sans font-bold">ONLINE</span>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      type="button"
+                      onClick={handleStartNewConversation}
+                      disabled={nlpLoading}
+                      className="text-[10px] font-sans font-bold px-2.5 py-0.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-600 rounded cursor-pointer disabled:opacity-50"
+                    >
+                      New Conversation
+                    </button>
+                    <span className={`text-[10px] px-2 py-0.5 rounded font-sans font-bold uppercase ${
+                      aiEngineStatus === 'online'
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : aiEngineStatus === 'checking'
+                        ? 'bg-slate-200 text-slate-600'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}>
+                      AI: {aiEngineStatus}
+                    </span>
+                  </div>
                 </div>
-                
-                <div className="h-72 overflow-y-auto space-y-4 text-xs scrollbar-thin scrollbar-thumb-slate-200 scrollbar-track-transparent pr-1">
+
+                {suggestedQuestions.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 font-sans">
+                    {suggestedQuestions.map((q, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        disabled={nlpLoading || !canEditData}
+                        onClick={() => triggerNlpQueryDirectly(q)}
+                        className="text-[10px] bg-white border border-slate-200 hover:border-brand-teal hover:text-brand-teal text-slate-600 px-2.5 py-1 rounded-full transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="max-h-96 overflow-y-auto overflow-x-hidden space-y-4 text-xs pr-1 font-sans">
                   {messages.map((msg, idx) => {
                     const isUser = msg.sender === 'user';
+                    const showChart =
+                      Boolean(msg.chartType) &&
+                      msg.chartType !== 'none' &&
+                      Array.isArray(msg.chartData) &&
+                      msg.chartData.length >= (msg.chartType === 'pie' ? 2 : 2);
                     return (
-                      <div key={idx} className={`whitespace-pre-wrap leading-relaxed ${isUser ? 'text-slate-900 font-bold' : 'text-slate-850 space-y-2.5'}`}>
+                      <div key={idx} className={`leading-relaxed break-words ${isUser ? 'bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-slate-900 font-semibold' : 'bg-white border border-slate-200 rounded-xl p-3.5 text-slate-800 space-y-2.5'}`}>
                         {isUser ? (
-                          <>
-                            <span className="text-brand-teal font-extrabold mr-1.5">$</span>
-                            {msg.text}
-                          </>
+                          <div className="flex items-start gap-2">
+                            <span className="text-[#059669] font-extrabold shrink-0">You:</span>
+                            <span className="break-words">{msg.text}</span>
+                          </div>
                         ) : (
                           <>
-                            <p>{msg.text}</p>
-                            
-                            {/* Render inline Recharts chart if chartType is valid */}
-                            {msg.chartType && msg.chartType !== 'none' && msg.chartData && msg.chartData.length > 0 && (
-                              <div className="bg-white border border-slate-250 rounded-xl p-3 shadow-sm h-48 w-full mt-2 no-export font-sans">
+                            <div className="space-y-1.5">
+                              {msg.status === 'clarification' && (
+                                <span className="inline-block text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-100 text-amber-800">
+                                  Clarification Needed
+                                </span>
+                              )}
+                              {msg.status === 'partial' && (
+                                <span className="inline-block text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                                  Deterministic Calculation
+                                </span>
+                              )}
+                              {msg.status === 'error' && (
+                                <span className="inline-block text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-rose-100 text-rose-700">
+                                  Error
+                                </span>
+                              )}
+                              <SafeMarkdown content={msg.text} className={msg.status === 'error' ? 'text-rose-700 text-xs' : 'text-xs'} />
+                            </div>
+
+                            {msg.operation && (
+                              <div className="font-sans text-[10px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 flex flex-wrap gap-x-3 gap-y-0.5">
+                                <span>Op: <strong>{msg.operation}</strong></span>
+                                {msg.selectedColumns && msg.selectedColumns.length > 0 && (
+                                  <span>Columns: <strong>{msg.selectedColumns.join(', ')}</strong></span>
+                                )}
+                                {typeof msg.recordsAnalyzed === 'number' && msg.recordsAnalyzed > 0 && (
+                                  <span>Rows: <strong>{msg.recordsAnalyzed.toLocaleString()}</strong>{msg.totalRows ? ` / ${msg.totalRows.toLocaleString()}` : ''}</span>
+                                )}
+                                {msg.appliedFilters && msg.appliedFilters.length > 0 && (
+                                  <span>Filters: <strong>{msg.appliedFilters.length}</strong></span>
+                                )}
+                              </div>
+                            )}
+
+                            {msg.limitations && msg.limitations.length > 0 && (
+                              <div className="font-sans text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                                {msg.limitations.join(' ')}
+                              </div>
+                            )}
+
+                            {msg.retryQuery && !nlpLoading && canEditData && (
+                              <button
+                                type="button"
+                                onClick={() => triggerNlpQueryDirectly(msg.retryQuery!)}
+                                className="font-sans text-[10px] font-bold text-[#059669] hover:underline cursor-pointer"
+                              >
+                                Retry Question
+                              </button>
+                            )}
+
+                            {/* Render inline Recharts chart strictly when chartData has >= 2 meaningful points */}
+                            {showChart && (
+                              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 h-52 w-full mt-2 no-export font-sans">
                                 <ResponsiveContainer width="100%" height="100%">
                                   {msg.chartType === 'bar' ? (
                                     <BarChart data={msg.chartData}>
+                                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                                       <XAxis dataKey="category" tick={{ fontSize: 9 }} />
-                                      <YAxis tick={{ fontSize: 9 }} />
-                                      <Tooltip contentStyle={{ fontSize: 10, borderRadius: 8 }} />
-                                      <Bar dataKey="value" fill="#0ea5e9" radius={[4, 4, 0, 0]} />
+                                      <YAxis tick={{ fontSize: 9 }} tickFormatter={formatChartValue} />
+                                      <Tooltip formatter={(val: any) => [formatChartValue(val), 'Value']} contentStyle={{ fontSize: 10, borderRadius: 8 }} />
+                                      <Bar dataKey="value" fill="#0D9488" radius={[4, 4, 0, 0]} />
                                     </BarChart>
                                   ) : msg.chartType === 'line' ? (
                                     <LineChart data={msg.chartData}>
+                                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                                       <XAxis dataKey="category" tick={{ fontSize: 9 }} />
-                                      <YAxis tick={{ fontSize: 9 }} />
-                                      <Tooltip contentStyle={{ fontSize: 10, borderRadius: 8 }} />
-                                      <Line type="monotone" dataKey="value" stroke="#3b82f6" strokeWidth={2} dot={{ r: 3 }} />
+                                      <YAxis tick={{ fontSize: 9 }} tickFormatter={formatChartValue} />
+                                      <Tooltip formatter={(val: any) => [formatChartValue(val), 'Value']} contentStyle={{ fontSize: 10, borderRadius: 8 }} />
+                                      <Line type="monotone" dataKey="value" stroke="#059669" strokeWidth={2} dot={{ r: 3 }} />
                                     </LineChart>
                                   ) : (
                                     <PieChart>
@@ -2589,11 +2677,15 @@ export const DashboardView: React.FC = () => {
                                         nameKey="category"
                                         cx="50%"
                                         cy="50%"
-                                        outerRadius={45}
-                                        fill="#10b981"
-                                        label={{ fontSize: 8 }}
-                                      />
-                                      <Tooltip contentStyle={{ fontSize: 10, borderRadius: 8 }} />
+                                        outerRadius={56}
+                                        fill="#059669"
+                                      >
+                                        {(msg.chartData || []).map((_: any, i: number) => (
+                                          <Cell key={i} fill={DISTINCT_SERIES_COLORS[i % DISTINCT_SERIES_COLORS.length]} />
+                                        ))}
+                                      </Pie>
+                                      <Legend wrapperStyle={{ fontSize: 10 }} />
+                                      <Tooltip formatter={(val: any) => [formatChartValue(val), 'Value']} contentStyle={{ fontSize: 10, borderRadius: 8 }} />
                                     </PieChart>
                                   )}
                                 </ResponsiveContainer>
@@ -2612,54 +2704,171 @@ export const DashboardView: React.FC = () => {
                   )}
                 </div>
 
+                {voiceNotice && (
+                  <p className="font-sans text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2.5 py-1">
+                    {voiceNotice}
+                  </p>
+                )}
+
                 <form onSubmit={handleNlpQuerySubmit} className="flex gap-2 border-t border-slate-200 pt-3 items-center">
                   <span className="text-brand-teal font-bold shrink-0">$</span>
                   <input
                     type="text"
                     value={nlpQuery}
-                    disabled={nlpLoading}
+                    disabled={nlpLoading || !canEditData}
                     onChange={(e) => setNlpQuery(e.target.value)}
-                    placeholder="Ask dataset queries (e.g. 'highest Total_Revenue', 'summary', 'row count')"
+                    placeholder={canEditData ? "Ask questions about your active dataset columns..." : "Viewer role is read-only."}
                     className="flex-1 bg-transparent text-slate-900 placeholder-slate-400 focus:outline-none text-xs py-2 font-mono"
                   />
                   <button
                     type="button"
                     onClick={handleVoiceQueryClick}
-                    disabled={nlpLoading}
-                    className={`p-2 rounded transition-all cursor-pointer border border-transparent ${
-                      isRecording 
-                        ? 'bg-red-50 border-red-200 animate-pulse text-red-600' 
+                    disabled={nlpLoading || !canEditData || !isVoiceSupported}
+                    className={`p-2 rounded transition-all cursor-pointer border border-transparent disabled:opacity-40 disabled:cursor-not-allowed ${
+                      isRecording
+                        ? 'bg-red-50 border-red-200 animate-pulse text-red-600'
                         : 'bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800'
                     }`}
-                    title="Voice Query"
+                    title={isVoiceSupported ? "Voice Query" : "Voice input not supported in this browser"}
                   >
                     <Mic className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="submit"
-                    disabled={nlpLoading || !nlpQuery.trim()}
+                    disabled={nlpLoading || !nlpQuery.trim() || !canEditData}
                     className="px-4 py-2 bg-brand-teal hover:bg-brand-teal/90 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs rounded transition-all cursor-pointer font-sans"
                   >
                     Submit Query
                   </button>
                 </form>
               </div>
-                
-                {/* Bottom Block: Executive Insight Narrative */}
-                <div className="bg-slate-50 border border-slate-200 p-4.5 rounded-xl relative overflow-hidden w-full">
-                  <div className="flex items-center space-x-1.5 text-brand-emerald mb-2">
-                    <Database className="h-3.5 w-3.5 animate-pulse" />
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Executive Insight Narrative</span>
+
+                {/* Bottom Block: Structured Grounded Dataset Insight Summary */}
+                <div className="bg-white border border-slate-200 p-5 rounded-2xl shadow-sm w-full space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center space-x-2 text-[#059669]">
+                      <Database className="h-4 w-4" />
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-800">Dataset Insight Summary</span>
+                      {aiSummarySource && (
+                        <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded ${aiSummarySource === 'ai' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+                          {aiSummarySource === 'ai' ? 'AI-Assisted' : 'Deterministic'}
+                        </span>
+                      )}
+                    </div>
+                    {canEditData && (
+                      <button
+                        type="button"
+                        onClick={() => handleGenerateDatasetSummary(true)}
+                        disabled={aiSummaryLoading}
+                        className="px-3 py-1.5 bg-[#F8FAFC] border border-slate-200 hover:border-[#059669] text-[10px] font-bold text-slate-700 hover:text-[#059669] rounded-lg cursor-pointer disabled:opacity-50 transition-colors"
+                      >
+                        {aiSummaryLoading ? 'Generating...' : aiSummary ? 'Refresh Summary' : 'Generate Summary'}
+                      </button>
+                    )}
                   </div>
+
                   {aiSummaryLoading ? (
-                    <div className="space-y-1.5 animate-pulse w-full">
+                    <div className="space-y-2 animate-pulse w-full">
                       <div className="h-3 bg-slate-200 rounded w-full"></div>
                       <div className="h-3 bg-slate-200 rounded w-5/6"></div>
-                      <div className="h-3 bg-slate-200 rounded w-3/4"></div>
+                      <div className="h-3 bg-slate-200 rounded w-2/3"></div>
+                    </div>
+                  ) : aiSummary || aiStructuredInsights ? (
+                    <div className="space-y-4">
+                      {aiStructuredInsights && typeof aiStructuredInsights.rows === 'number' && (
+                        <div className="flex flex-wrap gap-2 text-[11px]">
+                          <span className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-slate-700">
+                            Rows: <strong>{Number(aiStructuredInsights.rows || 0).toLocaleString()}</strong>
+                          </span>
+                          <span className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-slate-700">
+                            Columns: <strong>{aiStructuredInsights.columns}</strong>
+                          </span>
+                          <span className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 text-emerald-800">
+                            Quality: <strong>{aiStructuredInsights.quality_score}/100</strong>
+                          </span>
+                        </div>
+                      )}
+
+                      {aiSummary && (
+                        <div className="bg-[#F8FAFC] border border-slate-200 rounded-xl p-3.5 text-xs">
+                          <SafeMarkdown content={aiSummary} />
+                        </div>
+                      )}
+
+                      {aiStructuredInsights?.numeric_highlights?.length > 0 && (
+                        <div className="space-y-1.5">
+                          <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Key Numeric Metrics</h4>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            {aiStructuredInsights.numeric_highlights.map((m: any) => (
+                              <div key={m.column} className="border border-slate-200 rounded-lg p-2.5 text-[11px] bg-white space-y-0.5">
+                                <p className="font-bold text-slate-800">{humanizeColumnName(m.column)}</p>
+                                <p className="text-slate-600 tabular-nums">Sum: <strong>{formatChartValue(m.sum)}</strong> · Avg: <strong>{formatChartValue(m.mean)}</strong></p>
+                                <p className="text-[10px] text-slate-500 tabular-nums">Min: {formatChartValue(m.min)} · Max: {formatChartValue(m.max)}</p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {aiStructuredInsights?.category_highlights?.length > 0 && (
+                        <div className="space-y-1.5">
+                          <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Category Comparisons</h4>
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                            {aiStructuredInsights.category_highlights.map((item: string, idx: number) => (
+                              <li key={idx}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {aiStructuredInsights?.correlations?.length > 0 && (
+                        <div className="space-y-1.5">
+                          <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Significant Correlations (Association ≠ Causation)</h4>
+                          <div className="flex flex-wrap gap-2 text-[11px]">
+                            {aiStructuredInsights.correlations.map((corr: any, idx: number) => (
+                              <span key={idx} className="bg-teal-50 border border-teal-200 text-teal-900 px-2.5 py-1 rounded-lg">
+                                {corr.description || (
+                                  <>
+                                    <strong>{humanizeColumnName(corr.col_a)}</strong> &amp; <strong>{humanizeColumnName(corr.col_b)}</strong>: r = <strong>{corr.r}</strong>
+                                  </>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {aiStructuredInsights?.unusual_values?.length > 0 && (
+                        <div className="space-y-1.5">
+                          <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Outliers &amp; Unusual Values (Preserved)</h4>
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200 rounded-lg p-3">
+                            {aiStructuredInsights.unusual_values.map((item: string, idx: number) => (
+                              <li key={idx}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {aiStructuredInsights?.recommendations?.length > 0 && (
+                        <div className="space-y-1.5">
+                          <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Recommended Next Steps</h4>
+                          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-700">
+                            {aiStructuredInsights.recommendations.map((rec: string, idx: number) => (
+                              <li key={idx}>{rec}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {aiSummaryLimitations.length > 0 && (
+                        <p className="text-[10px] text-slate-500 border-t border-slate-100 pt-2">
+                          <strong>Limitations:</strong> {aiSummaryLimitations.join(' ')}
+                        </p>
+                      )}
                     </div>
                   ) : (
-                    <p className="text-[10px] text-slate-650 leading-relaxed w-full">
-                      {aiSummary || "Active summary prose loading from Cloud AI engine..."}
+                    <p className="text-xs text-slate-500 leading-relaxed w-full">
+                      Click <strong>Generate Summary</strong> to produce a structured summary from actual dataset metrics, correlations, category breakdowns, and unusual values.
                     </p>
                   )}
                 </div>
@@ -2691,7 +2900,9 @@ export const DashboardView: React.FC = () => {
                         let isSelected = false;
                         let isDisabled = true;
                         
-                        if (editingConfig) {
+                        if (!canEditData) {
+                          isDisabled = true;
+                        } else if (editingConfig) {
                           isSelected = mapStyleToIconName(editingConfig.chartType) === ct.name;
                           isDisabled = false;
                         } else if (selectedWidget) {
@@ -2714,7 +2925,7 @@ export const DashboardView: React.FC = () => {
                               isDisabled
                                 ? 'opacity-45 cursor-not-allowed border-slate-200 bg-slate-50'
                                 : isSelected
-                                ? 'border-blue-500 bg-blue-50 text-blue-650'
+                                ? 'border-[#059669] bg-[#ECFDF5] text-[#047857]'
                                 : 'border-slate-200 bg-slate-50/50 text-slate-500 hover:text-slate-800 hover:border-slate-400'
                             }`}
                             title={ct.label}
@@ -2813,17 +3024,30 @@ export const DashboardView: React.FC = () => {
                         </div>
 
                         <div className="flex flex-col space-y-1">
+                          <span className="text-slate-400 font-semibold">Aggregation:</span>
+                          <select
+                            value={selectedWidget.aggregation || parseWidgetAggregation(selectedWidget.filters_json)}
+                            onChange={(e) => updateWidgetAggregation(selectedWidget.id, e.target.value as 'sum' | 'mean' | 'count')}
+                            className="bg-white border border-slate-300 text-slate-700 rounded-lg p-2 focus:outline-none focus:border-brand-teal shadow-sm"
+                          >
+                            <option value="sum">Sum (Total)</option>
+                            <option value="mean">Average (Mean)</option>
+                            <option value="count">Count (Rows)</option>
+                          </select>
+                        </div>
+
+                        <div className="flex flex-col space-y-1">
                           <span className="text-slate-400 font-semibold">Color Palette:</span>
                           <select
                             value={selectedWidget.colorPalette}
                             onChange={(e) => updateWidgetPalette(selectedWidget.id, e.target.value)}
                             className="bg-white border border-slate-300 text-slate-700 rounded-lg p-2 focus:outline-none focus:border-brand-teal shadow-sm"
                           >
-                            <option value="blue">Electric Blue</option>
                             <option value="emerald">Forest Emerald</option>
+                            <option value="blue">Teal / Emerald</option>
                             <option value="amber">Warm Amber</option>
                             <option value="rose">Sunset Rose</option>
-                            <option value="violet">Cyber Violet</option>
+                            <option value="violet">Deep Teal</option>
                             <option value="cyan">Deep Cyan</option>
                           </select>
                         </div>
@@ -2848,15 +3072,17 @@ export const DashboardView: React.FC = () => {
                             />
                             <span>Show Value Labels</span>
                           </label>
-                          <label className="flex items-center space-x-2 text-slate-600 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={selectedWidget.smooth}
-                              onChange={(e) => updateWidgetPresentation(selectedWidget.id, 'smooth', e.target.checked)}
-                              className="rounded bg-white border-slate-300 text-brand-teal focus:ring-0"
-                            />
-                            <span>Enable Smooth (Spline)</span>
-                          </label>
+                          {isSplineApplicable(selectedWidget.type) && (
+                            <label className="flex items-center space-x-2 text-slate-600 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={selectedWidget.smooth}
+                                onChange={(e) => updateWidgetPresentation(selectedWidget.id, 'smooth', e.target.checked)}
+                                className="rounded bg-white border-slate-300 text-brand-teal focus:ring-0"
+                              />
+                              <span>Enable Smooth (Spline)</span>
+                            </label>
+                          )}
                         </div>
                       </div>
                     ) : (
@@ -2881,20 +3107,65 @@ export const DashboardView: React.FC = () => {
               <Sliders className="h-5 w-5 text-brand-teal" />
             </button>
           )}
-
-
-
-          {/* Permanent Floating Action Button */}
-          <button
-            onClick={addCustomWidget}
-            className="fixed bottom-6 right-6 z-40 bg-brand-teal hover:bg-brand-teal/90 text-white font-bold text-xs px-5 py-3.5 rounded-full shadow-glow flex items-center space-x-2 transition-all transform hover:scale-105 active:scale-95 cursor-pointer border border-brand-teal/20"
-          >
-            <Plus className="h-4.5 w-4.5 animate-bounce" />
-            <span>+ Add Custom Power BI View Frame</span>
-          </button>
         </div>
       )}
 
+
+      {/* Portable Interactive HTML Dashboard Export Warning Modal */}
+      {showInteractiveExportModal && activeDataset && (
+        <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4 no-export">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 max-w-md w-full shadow-xl space-y-4 relative">
+            <button
+              type="button"
+              onClick={() => !interactiveExporting && setShowInteractiveExportModal(false)}
+              className="absolute right-4 top-4 text-slate-400 hover:text-slate-700 font-bold cursor-pointer"
+              aria-label="Close modal"
+            >
+              ✕
+            </button>
+            <div className="flex items-center space-x-2.5 border-b border-slate-100 pb-3">
+              <Download className="h-5 w-5 text-[#059669]" />
+              <h4 className="text-sm font-bold text-slate-900">Export Interactive Dashboard (.HTML)</h4>
+            </div>
+            <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
+              <p>
+                Exports <strong>{activeDataset.filename}</strong> ({(activeDataset.row_count ?? recordsMeta.totalRows ?? 0).toLocaleString()} rows)
+                as a single self-contained, offline Power BI-style interactive HTML dashboard with cross-filtering,
+                slicers, saved widgets, live correlations, and a searchable/sortable table.
+              </p>
+              <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-lg p-3">
+                <strong>Privacy &amp; Security Notice:</strong> The exported HTML file embeds the complete dataset
+                snapshot and can be opened offline by anyone who receives the file. No API keys, JWTs, credentials,
+                or unrelated workspace data are included.
+              </div>
+              {interactiveExportStatus?.tone === 'error' && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-lg p-2.5">
+                  {interactiveExportStatus.message}
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowInteractiveExportModal(false)}
+                disabled={interactiveExporting}
+                className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmInteractiveExport}
+                disabled={interactiveExporting}
+                className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                {interactiveExporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                <span>{interactiveExporting ? 'Generating...' : 'Download .HTML'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PowerPoint slide builder modal */}
       {showPptxModal && (
@@ -3058,10 +3329,11 @@ export const DashboardView: React.FC = () => {
           </div>
         </div>
       )}
-      {activeWorkspaceId && (
+      {activeWorkspaceId && userEmail && (
         <MultiplayerCanvas
           workspaceId={activeWorkspaceId}
           userEmail={userEmail}
+          canEdit={canEditData}
           onSliderTick={handleSliderTick}
           growthRate={growthRate}
           attritionRate={attritionRate}

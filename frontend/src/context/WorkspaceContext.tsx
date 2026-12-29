@@ -1,16 +1,24 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
 import axios from 'axios';
 import { useAuth } from './AuthContext';
 
-interface Workspace {
+export type WorkspaceRole = 'owner' | 'admin' | 'analyst' | 'viewer';
+
+export interface Workspace {
   id: number;
   name: string;
-  dbId?: number;
+  dbId: number;
+  owner_id?: number | null;
+  role: WorkspaceRole;
 }
 
 interface WorkspaceContextType {
   activeWorkspaceId: number | null;
   activeWorkspace: Workspace | null;
+  activeRole: WorkspaceRole | null;
+  canManageWorkspace: boolean;
+  canDeleteWorkspace: boolean;
+  canEditData: boolean;
   workspaces: Workspace[];
   setActiveWorkspaceId: (id: number | null) => void;
   setActiveWorkspace: (id: number | null) => void;
@@ -22,51 +30,51 @@ interface WorkspaceContextType {
 
 const WorkspaceContext = createContext<WorkspaceContextType | undefined>(undefined);
 
-// Set up Axios request interceptor to automatically append the active context header to every outbound call
-axios.interceptors.request.use((config) => {
-  const activeWorkspaceDbId = localStorage.getItem('activeWorkspaceDbId') || localStorage.getItem('activeWorkspaceId');
-  if (activeWorkspaceDbId && activeWorkspaceDbId !== 'null') {
-    config.headers['X-Workspace-ID'] = activeWorkspaceDbId;
-  }
-  return config;
-}, (error) => {
-  return Promise.reject(error);
-});
+// Append the actual database workspace ID to outbound API calls
+axios.interceptors.request.use(
+  (config) => {
+    const activeWorkspaceId = localStorage.getItem('activeWorkspaceId');
+    if (activeWorkspaceId && activeWorkspaceId !== 'null') {
+      config.headers = config.headers || {};
+      config.headers['X-Workspace-ID'] = activeWorkspaceId;
+    }
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
 
 export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) => {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const [activeWorkspaceId, setActiveWorkspaceState] = useState<number | null>(() => {
     const saved = localStorage.getItem('activeWorkspaceId');
-    return saved && saved !== 'null' ? parseInt(saved, 10) : null;
+    const parsed = saved && saved !== 'null' ? parseInt(saved, 10) : NaN;
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
   });
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
 
-  const activeWorkspace = useMemo(() => {
-    return workspaces.find(w => w.id === activeWorkspaceId) || null;
-  }, [activeWorkspaceId, workspaces]);
+  const activeWorkspace = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId) || null,
+    [activeWorkspaceId, workspaces]
+  );
 
-  const setActiveWorkspaceId = (id: number | null) => {
+  const activeRole = activeWorkspace?.role || null;
+  const canManageWorkspace = activeRole === 'owner' || activeRole === 'admin';
+  const canDeleteWorkspace = activeRole === 'owner';
+  const canEditData = activeRole === 'owner' || activeRole === 'admin' || activeRole === 'analyst';
+
+  const setActiveWorkspaceId = useCallback((id: number | null) => {
     setActiveWorkspaceState(id);
     if (id === null) {
       localStorage.removeItem('activeWorkspaceId');
       localStorage.removeItem('activeWorkspaceDbId');
     } else {
       localStorage.setItem('activeWorkspaceId', String(id));
-      const target = workspaces.find(w => w.id === id);
-      if (target && target.dbId) {
-        localStorage.setItem('activeWorkspaceDbId', String(target.dbId));
-      } else {
-        localStorage.setItem('activeWorkspaceDbId', String(id));
-      }
+      localStorage.setItem('activeWorkspaceDbId', String(id));
     }
-  };
+  }, []);
 
-  const setActiveWorkspace = (id: number | null) => {
-    setActiveWorkspaceId(id);
-  };
-
-  const refreshWorkspaces = async () => {
+  const refreshWorkspaces = useCallback(async () => {
     if (!token) {
       setWorkspaces([]);
       setActiveWorkspaceId(null);
@@ -74,36 +82,30 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
     }
     setLoading(true);
     try {
-      const response = await axios.get<Workspace[]>('/api/v1/workspaces/', {
-        headers: {
-          Authorization: `Bearer ${token}`
-        }
-      });
-      const indexed = response.data.map((w, index) => ({
-        ...w,
-        id: index + 1,
-        dbId: w.id
+      const response = await axios.get<Array<{ id: number; name: string; owner_id?: number | null; role: WorkspaceRole }>>(
+        '/api/v1/workspaces/',
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      // Preserve actual database workspace IDs (never remap to array index)
+      const realWorkspaces: Workspace[] = response.data.map((w) => ({
+        id: w.id,
+        dbId: w.id,
+        name: w.name,
+        owner_id: w.owner_id ?? null,
+        role: w.role || 'viewer',
       }));
-      setWorkspaces(indexed);
-      
-      if (indexed.length === 0) {
+      setWorkspaces(realWorkspaces);
+
+      if (realWorkspaces.length === 0) {
         setActiveWorkspaceId(null);
       } else {
         const saved = localStorage.getItem('activeWorkspaceId');
-        const savedId = saved && saved !== 'null' ? parseInt(saved, 10) : null;
-        const exists = indexed.some((w) => w.id === savedId);
-        const nextId = (exists && savedId !== null) ? savedId : indexed[0].id;
-        
-        const target = indexed.find(w => w.id === nextId);
-        setActiveWorkspaceState(nextId);
-        localStorage.setItem('activeWorkspaceId', String(nextId));
-        if (target && target.dbId) {
-          localStorage.setItem('activeWorkspaceDbId', String(target.dbId));
-        } else {
-          localStorage.setItem('activeWorkspaceDbId', String(nextId));
-        }
+        const savedId = saved && saved !== 'null' ? parseInt(saved, 10) : NaN;
+        const exists = Number.isInteger(savedId) && realWorkspaces.some((w) => w.id === savedId);
+        const nextId = exists ? savedId : realWorkspaces[0].id;
+        setActiveWorkspaceId(nextId);
       }
-      return indexed;
+      return realWorkspaces;
     } catch (error) {
       console.error('Failed to fetch workspaces:', error);
       setWorkspaces([]);
@@ -112,52 +114,46 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
     } finally {
       setLoading(false);
     }
-  };
+  }, [token, setActiveWorkspaceId]);
 
-  const createWorkspace = async (name: string) => {
-    try {
-      await axios.post('/api/v1/workspaces/', { name });
-      await refreshWorkspaces();
-    } catch (error) {
-      console.error('Failed to create workspace:', error);
-      throw error;
-    }
-  };
+  const createWorkspace = useCallback(async (name: string) => {
+    await axios.post('/api/v1/workspaces/', { name });
+    await refreshWorkspaces();
+  }, [refreshWorkspaces]);
 
-  const deleteWorkspace = async (id: number) => {
-    try {
-      const target = workspaces.find(w => w.id === id);
-      const dbId = target?.dbId || id;
-      await axios.delete(`/api/v1/workspaces/${dbId}`);
-      return await refreshWorkspaces();
-    } catch (error) {
-      console.error('Failed to delete workspace:', error);
-      throw error;
-    }
-  };
+  const deleteWorkspace = useCallback(async (id: number) => {
+    await axios.delete(`/api/v1/workspaces/${id}`);
+    return await refreshWorkspaces();
+  }, [refreshWorkspaces]);
 
-  // Re-fetch workspaces and flush when token changes
+  // Clear stale state and re-fetch whenever auth session or user changes
   useEffect(() => {
-    if (!token) {
+    if (!token || !user) {
       setWorkspaces([]);
       setActiveWorkspaceId(null);
     } else {
       refreshWorkspaces();
     }
-  }, [token]);
+  }, [token, user?.id, refreshWorkspaces, setActiveWorkspaceId]);
 
   return (
-    <WorkspaceContext.Provider value={{
-      activeWorkspaceId,
-      activeWorkspace,
-      workspaces,
-      setActiveWorkspaceId,
-      setActiveWorkspace,
-      loading,
-      refreshWorkspaces,
-      createWorkspace,
-      deleteWorkspace
-    }}>
+    <WorkspaceContext.Provider
+      value={{
+        activeWorkspaceId,
+        activeWorkspace,
+        activeRole,
+        canManageWorkspace,
+        canDeleteWorkspace,
+        canEditData,
+        workspaces,
+        setActiveWorkspaceId,
+        setActiveWorkspace: setActiveWorkspaceId,
+        loading,
+        refreshWorkspaces,
+        createWorkspace,
+        deleteWorkspace,
+      }}
+    >
       {children}
     </WorkspaceContext.Provider>
   );

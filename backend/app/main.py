@@ -29,66 +29,76 @@ app.include_router(ws_router, prefix=settings.API_V1_STR)
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from jose import jwt
+from app.core.security import verify_token
+from app.core.logging_config import log_audit_event, audit_logger, install_log_redaction_filters
+install_log_redaction_filters()
+
 import traceback
-from app.core.security import ALGORITHM
-from app.core.logging_config import log_audit_event, audit_logger
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     tb_str = traceback.format_exc()
     audit_logger.error(f"UNHANDLED EXCEPTION on {request.method} {request.url.path}:\n{tb_str}")
     return JSONResponse(
-        status_code=exc.status_code if hasattr(exc, "status_code") else 500,
-        content={"detail": "Internal server error handled safely."}
+        status_code=500,
+        content={"detail": "Internal server error."}
     )
 
 @app.middleware("http")
 async def audit_log_middleware(request: Request, call_next):
     response = await call_next(request)
-    
+
     path = request.url.path
-    if path.startswith(f"{settings.API_V1_STR}/datasets"):
+    prefix = settings.API_V1_STR
+    if path.startswith(f"{prefix}/datasets") or path.startswith(f"{prefix}/reports") or path.startswith(f"{prefix}/integrations"):
+        # Never log raw public share tokens in audit logs
+        safe_path = path
+        if "/reports/public/" in path:
+            safe_path = f"{prefix}/reports/public/[redacted]"
+
         auth_header = request.headers.get("Authorization")
-        user_email = "guest@datalyze.ai"
+        user_email = "unauthenticated"
         if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header.split(" ")[1]
-            try:
-                payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
-                user_email = payload.get("sub", "guest@datalyze.ai")
-            except Exception:
-                pass
-                
-        x_workspace_id = request.headers.get("X-Workspace-ID", "1")
+            payload = verify_token(auth_header.split(" ", 1)[1].strip())
+            if payload and payload.get("sub"):
+                user_email = str(payload["sub"])
+
+        x_workspace_id = request.headers.get("X-Workspace-ID")
         try:
-            workspace_id = int(x_workspace_id)
+            workspace_id = int(x_workspace_id) if x_workspace_id is not None else "none"
         except ValueError:
-            workspace_id = 1
-            
-        action = "fetch_datasets_api"
+            workspace_id = "invalid"
+
         method = request.method
-        if "/upload" in path:
+        action = f"{method.lower()}:{safe_path}"
+        if "/upload" in safe_path:
             action = "upload_dataset"
-        elif "/nlp-query" in path:
+        elif "/nlp-query" in safe_path:
             action = "nlp_query_dataset"
-        elif "/heal" in path:
+        elif "/heal" in safe_path:
             action = "heal_dataset"
-        elif "/ai-summary" in path:
+        elif "/ai-summary" in safe_path:
             action = "ai_summary_dataset"
-        elif "/records" in path:
+        elif "/records" in safe_path:
             action = "fetch_dataset_records"
-        elif "/download-healed" in path:
+        elif "/download-healed" in safe_path:
             action = "download_healed_dataset"
-        elif method == "GET" and path.strip("/") != f"{settings.API_V1_STR.strip('/')}/datasets":
+        elif "/reports/public/" in safe_path:
+            action = "access_public_share"
+        elif "/share" in safe_path:
+            action = f"manage_report_share:{method.lower()}"
+        elif "/trigger-digest" in safe_path:
+            action = "trigger_email_digest"
+        elif method == "GET" and safe_path.strip("/") != f"{prefix.strip('/')}/datasets" and safe_path.startswith(f"{prefix}/datasets"):
             action = "fetch_dataset_detail"
-        elif method == "GET":
+        elif method == "GET" and safe_path.startswith(f"{prefix}/datasets"):
             action = "list_datasets"
-            
+
         try:
             log_audit_event(user_email, action, workspace_id, response.status_code)
         except Exception:
             pass
-            
+
     return response
 
 # Enable CORS for local frontends or API client testing

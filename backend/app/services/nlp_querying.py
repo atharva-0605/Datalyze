@@ -1,39 +1,52 @@
-import pandas as pd
 import logging
-from typing import Dict, Any
+from typing import Any, Dict
+
+import pandas as pd
+
+from app.core.ai_engine import AIServiceError
+from app.services.nlp_engine import nlp_analysis_engine
+from app.services.query_executor import query_executor_service
 
 logger = logging.getLogger("app.services.nlp_querying")
 
+
 class NLPQueryingService:
+    """Single-turn dataset query handler backed by validated deterministic execution."""
+
     async def process_chat_query(self, user_question: str, df: pd.DataFrame, dataset_metadata: dict) -> Dict[str, Any]:
-        """Processes natural language questions against dataframe metadata and data rows.
-        
-        Handles common analytical keywords ('summary', 'rows', column titles) and returns
-        either text responses or tabular matrices.
-        """
-        question = user_question.lower().strip()
-        
-        # 1. Row count query
-        if any(kw in question for kw in ["row count", "how many rows", "number of rows", "total rows", "how many records"]):
+        question = (user_question or "").lower().strip()
+        if not question:
+            return {
+                "target_column": None,
+                "aggregation": "NONE",
+                "filters": [],
+                "status": "error",
+                "calculated_value": None,
+                "matched_rows_count": 0,
+                "error_message": "Please enter a non-empty analytical question.",
+            }
+
+        # 1. Deterministic row count query
+        if any(kw in question for kw in ("row count", "how many rows", "number of rows", "total rows", "how many records")):
             return {
                 "target_column": None,
                 "aggregation": "COUNT",
                 "filters": [],
                 "status": "success",
-                "calculated_value": str(df.shape[0]),
-                "matched_rows_count": df.shape[0],
-                "error_message": None
+                "calculated_value": str(int(df.shape[0])),
+                "matched_rows_count": int(df.shape[0]),
+                "error_message": None,
             }
-            
-        # 2. Dataset summary/metadata query
-        if any(kw in question for kw in ["summary", "describe", "metadata", "profile", "overview", "columns"]):
-            col_list = ", ".join([f"'{c}'" for c in df.columns])
+
+        # 2. Deterministic dataset metadata summary
+        if any(kw in question for kw in ("summary", "describe", "metadata", "profile", "overview", "columns")):
+            col_list = ", ".join(f"'{c}'" for c in df.columns)
             summary_text = (
                 f"Dataset Metadata Summary:\n"
-                f"- Total Rows: {df.shape[0]}\n"
-                f"- Total Columns: {df.shape[1]}\n"
+                f"- Total Rows: {int(df.shape[0])}\n"
+                f"- Total Columns: {int(df.shape[1])}\n"
                 f"- Columns list: {col_list}\n"
-                f"- Missing Values: {df.isna().sum().sum()} cells"
+                f"- Missing Values: {int(df.isna().sum().sum())} cells"
             )
             return {
                 "target_column": None,
@@ -41,106 +54,122 @@ class NLPQueryingService:
                 "filters": [],
                 "status": "success",
                 "calculated_value": summary_text,
-                "matched_rows_count": df.shape[0],
-                "error_message": None
+                "matched_rows_count": int(df.shape[0]),
+                "error_message": None,
             }
 
-        # 3. Deterministic rules-based intent parsing (MAX, SUM, MIN, AVG, COUNT)
-        # Check aggregation keywords
+        # 3. Deterministic rule-based intent matching
         aggregation = "NONE"
-        if any(kw in question for kw in ["highest", "maximum", "max", "top", "greatest"]):
+        if any(kw in question for kw in ("highest", "maximum", "max", "greatest")):
             aggregation = "MAX"
-        elif any(kw in question for kw in ["most", "total", "sum", "combined", "cumulative"]):
+        elif any(kw in question for kw in ("total", "sum", "combined", "cumulative")):
             aggregation = "SUM"
-        elif any(kw in question for kw in ["average", "avg", "mean"]):
+        elif any(kw in question for kw in ("average", "avg", "mean")):
             aggregation = "AVG"
-        elif any(kw in question for kw in ["lowest", "minimum", "min", "smallest"]):
+        elif any(kw in question for kw in ("median",)):
+            aggregation = "MEDIAN"
+        elif any(kw in question for kw in ("lowest", "minimum", "min", "smallest")):
             aggregation = "MIN"
+        elif any(kw in question for kw in ("standard deviation", "std dev", "stddev")):
+            aggregation = "STD"
 
-        # Fuzzy target column resolution mapping ignoring space structures or casing mismatches
-        def clean_str(s: str) -> str:
+        def _clean(s: str) -> str:
             return s.lower().replace("_", "").replace(" ", "").replace("-", "").strip()
 
         target_column = None
         best_score = 0
-        q_cleaned = clean_str(question)
-
+        q_cleaned = _clean(question)
         for col in df.columns:
-            col_cleaned = clean_str(col)
+            col_str = str(col)
+            col_cleaned = _clean(col_str)
             score = 0
-            # Exact clean match of the column name in question
-            if col_cleaned in q_cleaned:
+            if col_cleaned and col_cleaned in q_cleaned:
                 score += len(col_cleaned) + 10
-            # Match individual words of column name
-            col_parts = col.lower().replace("_", " ").replace("-", " ").split()
-            for part in col_parts:
+            for part in col_str.lower().replace("_", " ").replace("-", " ").split():
                 if len(part) > 2 and part in question:
                     score += len(part)
-            
             if score > best_score:
                 best_score = score
-                target_column = col
+                target_column = col_str
 
         if target_column and aggregation != "NONE":
-            try:
-                from app.services.query_executor import query_executor_service
-                intent = {
+            intent = {
+                "target_column": target_column,
+                "aggregation": aggregation,
+                "filters": [],
+                "dimension": None,
+                "question": user_question,
+            }
+            exec_res = query_executor_service.execute_intent_on_dataframe(df, intent)
+            if exec_res.get("status") == "success" and exec_res.get("calculated_value") is not None:
+                return {
                     "target_column": target_column,
                     "aggregation": aggregation,
                     "filters": [],
-                    "dimension": None,
-                    "question": user_question
+                    "status": "success",
+                    "calculated_value": str(exec_res["calculated_value"]),
+                    "matched_rows_count": exec_res.get("matched_rows_count", int(df.shape[0])),
+                    "error_message": None,
                 }
-                
-                # If aggregation requires sorting (e.g. finding highest/top values)
-                if aggregation in ("MAX", "MIN") and target_column in df.columns:
-                    # Let's ensure sorting is performed if needed
-                    df_sorted = df.sort_values(by=target_column, ascending=(aggregation == "MIN"))
-                else:
-                    df_sorted = df
-                    
-                exec_res = query_executor_service.execute_intent_on_dataframe(df_sorted, intent)
-                calculated_val = exec_res.get("calculated_value")
-                
-                if exec_res.get("status") == "success" and calculated_val is not None:
-                    return {
-                        "target_column": target_column,
-                        "aggregation": aggregation,
-                        "filters": [],
-                        "status": "success",
-                        "calculated_value": str(calculated_val),
-                        "matched_rows_count": exec_res.get("matched_rows_count", df.shape[0]),
-                        "error_message": None
-                    }
-            except Exception as e:
-                logger.error(f"Deterministic rules-based query execution failed: {e}")
+            return {
+                "target_column": target_column,
+                "aggregation": aggregation,
+                "filters": [],
+                "status": "error",
+                "calculated_value": None,
+                "matched_rows_count": exec_res.get("matched_rows_count", 0),
+                "error_message": exec_res.get("message") or "Query calculation failed.",
+            }
 
-        # 4. Fallback to LLM intent parse and query execution
-        from app.services.nlp_engine import nlp_analysis_engine
-        from app.services.query_executor import query_executor_service
-        
-        # Build schema dict for translation
-        schema_dict = {col: str(df[col].dtype) for col in df.columns}
-        
-        intent = await nlp_analysis_engine.translate_query_to_intent(
-            user_question=user_question,
-            dataset_schema=schema_dict
-        )
-        
+        # 4. Groq AI intent translation + validated backend execution
+        schema_dict = {str(col): str(df[col].dtype) for col in df.columns}
+        try:
+            intent = await nlp_analysis_engine.translate_query_to_intent(
+                user_question=user_question,
+                dataset_schema=schema_dict,
+            )
+        except AIServiceError as exc:
+            return {
+                "target_column": None,
+                "aggregation": "NONE",
+                "filters": [],
+                "status": "error",
+                "calculated_value": None,
+                "matched_rows_count": 0,
+                "error_message": f"AI query service unavailable: {exc}",
+            }
+        except ValueError as exc:
+            return {
+                "target_column": None,
+                "aggregation": "NONE",
+                "filters": [],
+                "status": "error",
+                "calculated_value": None,
+                "matched_rows_count": 0,
+                "error_message": str(exc),
+            }
+
         exec_res = query_executor_service.execute_intent_on_dataframe(df, intent)
-        
-        calculated_val = exec_res.get("calculated_value")
-        if calculated_val is None:
-            calculated_val = "Could not compute a specific numeric answer. Check query format."
-            
+        if exec_res.get("status") != "success" or exec_res.get("calculated_value") is None:
+            return {
+                "target_column": intent.get("target_column"),
+                "aggregation": intent.get("aggregation", "NONE"),
+                "filters": intent.get("filters", []),
+                "status": "error",
+                "calculated_value": None,
+                "matched_rows_count": exec_res.get("matched_rows_count", 0),
+                "error_message": exec_res.get("message") or "Could not execute the requested analytical query.",
+            }
+
         return {
             "target_column": intent.get("target_column"),
             "aggregation": intent.get("aggregation", "NONE"),
             "filters": intent.get("filters", []),
-            "status": exec_res.get("status", "success"),
-            "calculated_value": str(calculated_val),
+            "status": "success",
+            "calculated_value": str(exec_res["calculated_value"]),
             "matched_rows_count": exec_res.get("matched_rows_count", 0),
-            "error_message": exec_res.get("message")
+            "error_message": None,
         }
+
 
 nlp_querying_service = NLPQueryingService()
