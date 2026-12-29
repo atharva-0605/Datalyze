@@ -1,0 +1,46 @@
+# Render Blueprint for single free Docker web service deployment of Datalyze AI.
+# No secrets are stored here — supply all `sync: false` values in the Render Dashboard.
+services:
+  - type: web
+    name: datalyze-ai
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health/live
+    autoDeploy: false
+    envVars:
+      - key: ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: STORAGE_BACKEND
+        value: supabase
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: datalyze-files
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: SMTP_ENABLED
+        value: "false"
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "25"
+      - key: MAX_WORKSPACE_STORAGE_MB
+        value: "50"
+      - key: MAX_GLOBAL_STORAGE_MB
+        value: "800"
+      - key: MAX_CONCURRENT_HEAVY_TASKS
+        value: "1"
+      - key: MAX_ANALYTICS_ROWS
+        value: "100000"
+      - key: SILHOUETTE_MAX_SAMPLES
+        value: "1000"

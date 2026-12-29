@@ -113,6 +113,8 @@ npx tsc --noEmit
 npm run build
 ```
 
+When `frontend/dist/index.html` exists (or `FRONTEND_DIST_DIR` points to it), FastAPI serves the compiled React SPA and `/assets/*` directly from the same origin as `/api/v1/*` and WebSockets. For full cloud deployment instructions (Render Free + Neon PostgreSQL + private Supabase Storage), see [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md).
+
 ## Troubleshooting
 
 - **`SECRET_KEY` startup failure:** Ensure `backend/.env` exists and `SECRET_KEY` is not empty or a weak placeholder.

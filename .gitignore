@@ -1,5 +1,6 @@
 # Environment & secrets
 .env
+.env.production
 .env.local
 .env.*.local
 *.env

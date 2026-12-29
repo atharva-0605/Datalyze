@@ -15,7 +15,7 @@ from sqlalchemy.future import select
 
 from app.api.deps import get_current_user, get_current_workspace_id
 from app.core.database import get_db
-from app.core.storage import resolve_stored_path
+from app.core.object_storage import StorageError, StorageNotFoundError, map_storage_error_to_http
 from app.models.dataset import Dataset
 from app.models.insight import Insight
 from app.models.user import User
@@ -54,12 +54,13 @@ async def _load_authorized_dataset(dataset_uuid: str, workspace_id: int, db: Asy
             detail="Dataset not found or unauthorized access.",
         )
     try:
-        src_path = resolve_stored_path(dataset.storage_path)
+        df = doctor_service.load_dataframe(dataset.storage_path, workspace_id=workspace_id)
+    except (FileNotFoundError, StorageNotFoundError):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Processed dataset file not found in storage.")
+    except StorageError as exc:
+        raise map_storage_error_to_http(exc)
     except ValueError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Processed dataset file not found in storage.")
-    if not src_path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Processed dataset file not found in storage.")
-    df = doctor_service.load_dataframe(str(src_path))
     return dataset, df
 
 

@@ -256,10 +256,39 @@ async def delete_workspace(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Deletes a workspace (Owner only)."""
+    """Deletes a workspace (Owner only) and cleans up all associated storage objects."""
+    import logging
+    from app.core.object_storage import StorageError, get_object_storage
+    from app.models.dataset import Dataset
+    from app.models.insight import Report
+
     access = await assert_workspace_access(db, current_user, workspace_id, allowed_roles=OWNER_ONLY)
+
+    # Collect known object references before DB cascade delete
+    ds_keys = (
+        await db.execute(select(Dataset.storage_path).where(Dataset.workspace_id == workspace_id))
+    ).scalars().all()
+    rp_keys = (
+        await db.execute(select(Report.file_path).where(Report.workspace_id == workspace_id))
+    ).scalars().all()
+    extra_keys = [k for k in (*ds_keys, *rp_keys) if k]
+
     await db.delete(access.workspace)
     await db.commit()
+
+    # Best-effort cleanup of workspace-isolated objects (logs sanitized warning if storage is transiently down)
+    try:
+        storage = get_object_storage()
+        if storage.is_cloud:
+            await storage.adelete_workspace_prefix(workspace_id, extra_keys=extra_keys)
+        else:
+            await storage.adelete_workspace_prefix(workspace_id)
+    except StorageError as exc:
+        from app.core.object_storage import record_pending_cleanup_db
+        await record_pending_cleanup_db(db, f"workspaces/{workspace_id}/*", workspace_id, str(exc), is_prefix=True)
+        logging.getLogger("app.api.v1.workspaces").warning(
+            f"Workspace {workspace_id} deleted from DB; remote storage cleanup recorded durably for recovery."
+        )
     return
 
 

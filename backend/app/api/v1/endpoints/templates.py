@@ -9,7 +9,15 @@ from sqlalchemy.future import select
 from pydantic import BaseModel, ConfigDict
 
 from app.core.database import get_db
-from app.core.storage import get_storage_root, get_workspace_dir, resolve_stored_path, to_portable_path, sanitize_filename
+from app.core.object_storage import (
+    StorageError,
+    check_workspace_storage_quota,
+    get_object_storage,
+    make_workspace_object_key,
+    map_storage_error_to_http,
+    record_pending_cleanup_db,
+)
+from app.core.storage import get_storage_root, resolve_stored_path, sanitize_filename
 from app.api.deps import ANALYST_AND_ABOVE, WorkspaceAccess, get_current_user, require_workspace_roles
 from app.models.user import User
 from app.models.template import Template
@@ -151,22 +159,29 @@ async def clone_template(
         )
 
     try:
-        # Copy sample CSV into centralized workspace-isolated storage
-        workspace_dir = get_workspace_dir(workspace_id, "datasets")
+        # Copy bundled read-only sample CSV into active workspace storage (local or private Supabase)
         file_uuid = str(uuid.uuid4())
         safe_base = sanitize_filename(src_csv.name)
         dest_filename = f"sample_{file_uuid[:8]}_{safe_base}"
-        dest_path = workspace_dir / dest_filename
+        file_size = src_csv.stat().st_size
 
-        shutil.copy2(str(src_csv), str(dest_path))
+        await check_workspace_storage_quota(db, workspace_id, file_size)
 
-        profile = doctor_service.profile_dataset(str(dest_path))
+        profile = doctor_service.profile_dataset(str(src_csv))
+        storage = get_object_storage()
+        dest_key = make_workspace_object_key(workspace_id, "datasets", dest_filename)
+        stored_ref = await storage.aupload_file(
+            src_csv,
+            dest_key,
+            content_type="text/csv",
+            workspace_id=workspace_id,
+        )
 
         db_dataset = Dataset(
             uuid=file_uuid,
             filename=dest_filename,
-            storage_path=to_portable_path(dest_path),
-            file_size=dest_path.stat().st_size,
+            storage_path=stored_ref,
+            file_size=file_size,
             content_type="text/csv",
             row_count=profile["summary"].get("total_rows"),
             column_count=profile["summary"].get("total_columns"),
@@ -178,12 +193,20 @@ async def clone_template(
             template_key=TEMPLATE_KEY_MAP.get(safe_base.lower(), "commercial_revenue"),
         )
         db.add(db_dataset)
-        await db.commit()
-        await db.refresh(db_dataset)
-
-        # 5. Run the statistical drift monitor
         try:
-            df = doctor_service.load_dataframe(str(dest_path))
+            await db.commit()
+            await db.refresh(db_dataset)
+        except Exception:
+            await db.rollback()
+            try:
+                await storage.adelete(stored_ref, workspace_id=workspace_id)
+            except StorageError as clean_exc:
+                await record_pending_cleanup_db(db, stored_ref, workspace_id, str(clean_exc))
+            raise
+
+        # 5. Run the statistical drift monitor using the local bundled CSV (zero extra cloud download)
+        try:
+            df = doctor_service.load_dataframe(str(src_csv))
             await drift_monitor_service.evaluate_dataset_drift(
                 workspace_id=workspace_id,
                 upload_id=file_uuid,
@@ -199,9 +222,13 @@ async def clone_template(
             dataset_name=template.name
         )
 
+    except HTTPException:
+        raise
+    except StorageError as exc:
+        raise map_storage_error_to_http(exc)
     except Exception as e:
-        logger.error(f"Failed to clone template {template.name}: {e}")
+        logger.error(f"Failed to clone template {template.name}: {type(e).__name__}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Cloning failed: {str(e)}"
+            detail="Failed to clone sample template dataset."
         )

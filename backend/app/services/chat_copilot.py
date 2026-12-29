@@ -458,7 +458,7 @@ class ChatSessionManager:
                 )
 
         try:
-            df = doctor_service.load_dataframe(active_dataset.storage_path)
+            df = doctor_service.load_dataframe(active_dataset.storage_path, workspace_id=workspace_id)
         except Exception as e:
             logger.error(f"Failed to load dataset for copilot: {type(e).__name__}")
             return self._error_response("dataset_load_failed", "Unable to load the selected dataset from storage.")

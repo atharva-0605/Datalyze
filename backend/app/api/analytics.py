@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -13,6 +14,7 @@ from app.api.deps import (
     require_workspace_roles,
 )
 from app.core.ai_engine import AIServiceError
+from app.core.config import settings
 from app.core.database import get_db
 from app.models.dataset import Dataset
 from app.services.analytics_engine import analytics_engine_service
@@ -23,6 +25,18 @@ from app.services.ml_engine import ml_engine_service
 
 logger = logging.getLogger("app.api.analytics")
 router = APIRouter()
+
+_heavy_task_semaphore = asyncio.Semaphore(max(1, int(settings.MAX_CONCURRENT_HEAVY_TASKS)))
+
+
+async def _acquire_heavy_slot(timeout_seconds: float = 5.0) -> None:
+    try:
+        await asyncio.wait_for(_heavy_task_semaphore.acquire(), timeout=timeout_seconds)
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Analytics engine is currently busy with other jobs. Please retry in a few seconds.",
+        )
 
 
 async def _get_workspace_dataset(db: AsyncSession, workspace_id: int, dataset_uuid: str) -> Dataset:
@@ -42,8 +56,17 @@ async def _get_workspace_dataset(db: AsyncSession, workspace_id: int, dataset_uu
 
 
 def _load_dataset_df(dataset: Dataset):
+    max_rows = max(100, int(settings.MAX_ANALYTICS_ROWS))
+    if dataset.row_count is not None and dataset.row_count > max_rows:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                f"Dataset has {dataset.row_count:,} rows, exceeding the configured "
+                f"analytics limit of {max_rows:,} rows."
+            ),
+        )
     try:
-        return doctor_service.load_dataframe(dataset.storage_path)
+        df = doctor_service.load_dataframe(dataset.storage_path, workspace_id=dataset.workspace_id)
     except FileNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -54,6 +77,15 @@ def _load_dataset_df(dataset: Dataset):
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to load dataset file for analytics.",
         )
+    if len(df) > max_rows:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                f"Dataset has {len(df):,} rows, exceeding the configured "
+                f"analytics limit of {max_rows:,} rows."
+            ),
+        )
+    return df
 
 
 class AnalyticsFilter(BaseModel):
@@ -174,25 +206,29 @@ async def compare_dataset_drift(
     baseline_ds = await _get_workspace_dataset(db, access.workspace_id, payload.baseline_dataset_uuid)
     current_ds = await _get_workspace_dataset(db, access.workspace_id, payload.current_dataset_uuid)
 
-    base_df = _load_dataset_df(baseline_ds)
-    curr_df = _load_dataset_df(current_ds)
+    await _acquire_heavy_slot()
+    try:
+        base_df = _load_dataset_df(baseline_ds)
+        curr_df = _load_dataset_df(current_ds)
 
-    return drift_monitor_service.compare_datasets(
-        baseline_df=base_df,
-        current_df=curr_df,
-        baseline_info={
-            "uuid": baseline_ds.uuid,
-            "filename": baseline_ds.filename,
-            "row_count": int(len(base_df)),
-            "is_cleaned": baseline_ds.filename.lower().startswith("healed_"),
-        },
-        current_info={
-            "uuid": current_ds.uuid,
-            "filename": current_ds.filename,
-            "row_count": int(len(curr_df)),
-            "is_cleaned": current_ds.filename.lower().startswith("healed_"),
-        },
-    )
+        return drift_monitor_service.compare_datasets(
+            baseline_df=base_df,
+            current_df=curr_df,
+            baseline_info={
+                "uuid": baseline_ds.uuid,
+                "filename": baseline_ds.filename,
+                "row_count": int(len(base_df)),
+                "is_cleaned": baseline_ds.filename.lower().startswith("healed_"),
+            },
+            current_info={
+                "uuid": current_ds.uuid,
+                "filename": current_ds.filename,
+                "row_count": int(len(curr_df)),
+                "is_cleaned": current_ds.filename.lower().startswith("healed_"),
+            },
+        )
+    finally:
+        _heavy_task_semaphore.release()
 
 
 @router.post("/forecast", response_model=Dict[str, Any])
@@ -203,47 +239,51 @@ async def get_forecast(
 ):
     """Runs chronological time-series forecasting with holdout evaluation and naive baseline comparison."""
     dataset = await _get_workspace_dataset(db, access.workspace_id, payload.dataset_uuid)
-    df = _load_dataset_df(dataset)
+    await _acquire_heavy_slot()
+    try:
+        df = _load_dataset_df(dataset)
 
-    if payload.target_column not in df.columns:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Target column '{payload.target_column}' not found in dataset.",
-        )
+        if payload.target_column not in df.columns:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Target column '{payload.target_column}' not found in dataset.",
+            )
 
-    if payload.date_column:
+        if payload.date_column:
+            try:
+                return ml_engine_service.forecast_time_series(
+                    df=df,
+                    date_column=payload.date_column,
+                    target_column=payload.target_column,
+                    horizon_periods=payload.horizon_days,
+                    what_if_growth=payload.what_if_growth,
+                )
+            except ValueError as err:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err))
+
+        # Reject row-index forecasting if no datetime column exists unless dataset genuinely has >= 5 numeric values
+        import pandas as pd
+        series = pd.to_numeric(df[payload.target_column], errors="coerce").dropna().tolist()
+        if len(series) < 5:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Select a valid datetime column and target with at least 5 numeric observations (found {len(series)}).",
+            )
         try:
-            return ml_engine_service.forecast_time_series(
-                df=df,
-                date_column=payload.date_column,
-                target_column=payload.target_column,
-                horizon_periods=payload.horizon_days,
+            res = ml_engine_service.forecast_trend(
+                historical_data=series,
+                horizon_days=payload.horizon_days,
                 what_if_growth=payload.what_if_growth,
             )
+            res["warnings"] = [
+                "No datetime column specified; trend was computed over sequential row order without chronological evaluation."
+            ]
+            res["evaluation"] = None
+            return res
         except ValueError as err:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err))
-
-    # Reject row-index forecasting if no datetime column exists unless dataset genuinely has >= 5 numeric values
-    import pandas as pd
-    series = pd.to_numeric(df[payload.target_column], errors="coerce").dropna().tolist()
-    if len(series) < 5:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Select a valid datetime column and target with at least 5 numeric observations (found {len(series)}).",
-        )
-    try:
-        res = ml_engine_service.forecast_trend(
-            historical_data=series,
-            horizon_days=payload.horizon_days,
-            what_if_growth=payload.what_if_growth,
-        )
-        res["warnings"] = [
-            "No datetime column specified; trend was computed over sequential row order without chronological evaluation."
-        ]
-        res["evaluation"] = None
-        return res
-    except ValueError as err:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err))
+    finally:
+        _heavy_task_semaphore.release()
 
 
 @router.post("/narrate", response_model=Dict[str, Any])
@@ -307,22 +347,26 @@ async def get_clusters(
 ):
     """Runs reproducible scaled K-Means clustering on user-selected compatible numeric features."""
     dataset = await _get_workspace_dataset(db, access.workspace_id, payload.dataset_uuid)
-    df = _load_dataset_df(dataset)
-
-    features = payload.feature_columns if payload.feature_columns else (
-        [payload.target_column] if payload.target_column else []
-    )
-    if not features:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Provide at least one numeric feature column in feature_columns or target_column.",
-        )
-
+    await _acquire_heavy_slot()
     try:
-        return ml_engine_service.kmeans_multivariate(
-            df=df,
-            feature_columns=features,
-            k=payload.k,
+        df = _load_dataset_df(dataset)
+
+        features = payload.feature_columns if payload.feature_columns else (
+            [payload.target_column] if payload.target_column else []
         )
-    except ValueError as err:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err))
+        if not features:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Provide at least one numeric feature column in feature_columns or target_column.",
+            )
+
+        try:
+            return ml_engine_service.kmeans_multivariate(
+                df=df,
+                feature_columns=features,
+                k=payload.k,
+            )
+        except ValueError as err:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err))
+    finally:
+        _heavy_task_semaphore.release()

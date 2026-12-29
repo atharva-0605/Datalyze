@@ -19,6 +19,7 @@ from app.models.schema_mapper import SchemaMapping
 from app.models.insight import Insight, Report
 from app.models.integration import Integration
 from app.models.report_share import ReportShareLink, DigestDeliveryLog
+from app.models.storage_cleanup import PendingStorageCleanup
 
 logger = logging.getLogger("app.database_init")
 

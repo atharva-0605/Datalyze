@@ -267,7 +267,7 @@ class DatasetDriftMonitorService:
                 )
                 prev_ds = (await db.execute(ds_stmt)).scalars().first()
                 if prev_ds:
-                    prev_df = doctor_service.load_dataframe(prev_ds.storage_path)
+                    prev_df = doctor_service.load_dataframe(prev_ds.storage_path, workspace_id=workspace_id)
             except Exception as load_err:
                 logger.error(f"Failed to load previous dataset for drift check: {load_err}")
 

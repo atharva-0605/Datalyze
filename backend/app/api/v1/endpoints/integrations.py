@@ -97,6 +97,15 @@ async def trigger_digest(
     and reports honest SMTP acceptance (not inbox delivery guarantees).
     """
     workspace_id = access.workspace_id
+    from app.core.config import settings as _settings
+    if not getattr(_settings, "SMTP_ENABLED", True):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Email digest delivery is disabled on this deployment "
+                "(outbound SMTP is unavailable on free-tier hosting)."
+            ),
+        )
     if not is_smtp_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

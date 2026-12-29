@@ -176,7 +176,7 @@ async def get_schema_suggestions(
             detail="Dataset not found in this workspace context.",
         )
     try:
-        df = doctor_service.load_dataframe(ds.storage_path)
+        df = doctor_service.load_dataframe(ds.storage_path, workspace_id=access.workspace_id)
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

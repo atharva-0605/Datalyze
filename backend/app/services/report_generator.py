@@ -13,7 +13,14 @@ from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 
+import tempfile
 from app.core.ai_engine import cloud_ai_engine, AIServiceError
+from app.core.object_storage import (
+    StorageError,
+    get_object_storage,
+    make_workspace_object_key,
+    to_portable_ref,
+)
 from app.core.storage import get_workspace_dir, to_portable_path
 from app.models.insight import Report
 from app.models.dataset import Dataset
@@ -25,14 +32,28 @@ logger = logging.getLogger("app.services.report_generator")
 
 class ExecutiveReportGenerator:
     async def generate_executive_presentation(
-        self, 
-        workspace_id: int, 
-        selected_sections: list, 
-        db: AsyncSession
+        self,
+        workspace_id: int,
+        selected_sections: list,
+        db: AsyncSession,
     ) -> str:
+        from app.core.storage import resolve_stored_path
+        report, _ = await self.generate_executive_presentation_record(workspace_id, selected_sections, db)
+        storage = get_object_storage()
+        if not storage.is_cloud:
+            return str(resolve_stored_path(report.file_path))
+        return report.file_path
+
+    async def generate_executive_presentation_record(
+        self,
+        workspace_id: int,
+        selected_sections: list,
+        db: AsyncSession,
+    ) -> tuple[Report, str]:
         """
         Generates a professional PowerPoint presentation deck based on the selected sections,
         active dataset stats, what-if simulations, and custom AI executive bullets.
+        Persists the PPTX to the active storage backend (local or private Supabase Storage).
         """
         # 1. Fetch workspace and active dataset details
         workspace_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
@@ -46,15 +67,56 @@ class ExecutiveReportGenerator:
         if not active_dataset:
             raise ValueError("No active dataset found in the current workspace context to generate a report.")
 
-        df = doctor_service.load_dataframe(active_dataset.storage_path)
+        df = doctor_service.load_dataframe(active_dataset.storage_path, workspace_id=workspace_id)
         health_report = active_dataset.health_report or {}
         summary = health_report.get("summary", {})
         suggested_actions = health_report.get("suggested_actions", [])
 
-        # Create workspace-isolated export directory independently of CWD
-        export_dir = str(get_workspace_dir(workspace_id, "exports"))
+        storage = get_object_storage()
         filename = f"Executive_Report_{workspace_id}_{uuid.uuid4().hex[:8]}.pptx"
+        object_key = make_workspace_object_key(workspace_id, "exports", filename)
+        tmp_dir_obj = tempfile.TemporaryDirectory(prefix="dlz_pptx_") if storage.is_cloud else None
+        export_dir = tmp_dir_obj.name if tmp_dir_obj is not None else str(get_workspace_dir(workspace_id, "exports"))
         output_path = os.path.join(export_dir, filename)
+        try:
+            return await self._build_and_save_presentation(
+                workspace_id=workspace_id,
+                workspace_name=workspace_name,
+                active_dataset=active_dataset,
+                df=df,
+                health_report=health_report,
+                summary=summary,
+                suggested_actions=suggested_actions,
+                selected_sections=selected_sections,
+                export_dir=export_dir,
+                output_path=output_path,
+                filename=filename,
+                object_key=object_key,
+                storage=storage,
+                db=db,
+            )
+        finally:
+            if tmp_dir_obj is not None:
+                tmp_dir_obj.cleanup()
+
+    async def _build_and_save_presentation(
+        self,
+        *,
+        workspace_id: int,
+        workspace_name: str,
+        active_dataset: Dataset,
+        df: pd.DataFrame,
+        health_report: dict,
+        summary: dict,
+        suggested_actions: list,
+        selected_sections: list,
+        export_dir: str,
+        output_path: str,
+        filename: str,
+        object_key: str,
+        storage,
+        db: AsyncSession,
+    ) -> tuple[Report, str]:
 
         # Initialize PPTX presentation
         prs = Presentation()
@@ -355,8 +417,33 @@ class ExecutiveReportGenerator:
         # Save presentation file
         prs.save(output_path)
 
-        # Persist report metadata in the canonical reports table only
-        portable_path = to_portable_path(output_path)
+        # Persist to active storage backend (upload on cloud; portable path on local)
+        from fastapi import HTTPException
+        from app.core.object_storage import check_workspace_storage_quota, record_pending_cleanup_db
+
+        pptx_size = os.path.getsize(output_path) if os.path.exists(output_path) else 0
+        try:
+            await check_workspace_storage_quota(db, workspace_id, pptx_size)
+        except HTTPException:
+            if not storage.is_cloud and os.path.exists(output_path):
+                try:
+                    os.remove(output_path)
+                except OSError:
+                    pass
+            raise
+
+        pptx_mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        if storage.is_cloud:
+            portable_path = await storage.aupload_file(
+                output_path,
+                object_key,
+                content_type=pptx_mime,
+                workspace_id=workspace_id,
+            )
+        else:
+            portable_path = to_portable_path(output_path)
+
+        # Persist report metadata in the canonical reports table only (exact file_size)
         report = Report(
             workspace_id=workspace_id,
             dataset_uuid=active_dataset.uuid,
@@ -364,10 +451,26 @@ class ExecutiveReportGenerator:
             title=f"{workspace_name} Executive Presentation",
             status="completed",
             file_path=portable_path,
+            file_size=pptx_size,
         )
         db.add(report)
-        await db.commit()
+        try:
+            await db.commit()
+            await db.refresh(report)
+        except Exception:
+            await db.rollback()
+            if storage.is_cloud:
+                try:
+                    await storage.adelete(portable_path, workspace_id=workspace_id)
+                except StorageError as clean_exc:
+                    await record_pending_cleanup_db(db, portable_path, workspace_id, str(clean_exc))
+            elif os.path.exists(output_path):
+                try:
+                    os.remove(output_path)
+                except OSError:
+                    pass
+            raise
 
-        return output_path
+        return report, filename
 
 report_generator_service = ExecutiveReportGenerator()

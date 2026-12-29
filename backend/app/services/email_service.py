@@ -15,7 +15,9 @@ logger = logging.getLogger("app.services.email_service")
 
 
 def is_smtp_configured() -> bool:
-    """Returns True only when required SMTP host and sender address are genuinely configured."""
+    """Returns True only when SMTP is enabled and required host/sender settings are genuinely configured."""
+    if not getattr(settings, "SMTP_ENABLED", True):
+        return False
     host = (settings.SMTP_HOST or "").strip()
     sender = (settings.SMTP_FROM or "").strip()
     if not host or not sender or "@" not in sender:
@@ -28,18 +30,26 @@ def is_smtp_configured() -> bool:
 
 def smtp_status_summary() -> Dict[str, Any]:
     """Safe, credential-free SMTP readiness status for UI display."""
+    enabled = bool(getattr(settings, "SMTP_ENABLED", True))
     configured = is_smtp_configured()
+    if not enabled:
+        note = (
+            "Email digest delivery is disabled on this deployment "
+            "(outbound SMTP ports are restricted on free-tier hosting). "
+            "Local development with Gmail SMTP remains supported."
+        )
+    elif configured:
+        note = "SMTP credentials configured. Live acceptance does not guarantee inbox delivery."
+    else:
+        note = "Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, and SMTP_FROM in backend/.env to enable delivery."
     return {
+        "enabled": enabled,
         "configured": configured,
         "host_configured": bool((settings.SMTP_HOST or "").strip()),
         "port": int(settings.SMTP_PORT or 0),
         "auth_configured": bool((settings.SMTP_USER or "").strip() and (settings.SMTP_PASSWORD or "").strip()),
         "sender_configured": bool((settings.SMTP_FROM or "").strip()),
-        "note": (
-            "SMTP credentials configured. Live acceptance does not guarantee inbox delivery."
-            if configured
-            else "Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, and SMTP_FROM in backend/.env to enable delivery."
-        ),
+        "note": note,
     }
 
 

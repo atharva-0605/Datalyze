@@ -374,10 +374,27 @@ class MLEngineService:
         labels_arr = km.fit_predict(X_scaled)
         unique_labels = np.unique(labels_arr)
 
-        # Silhouette score only mathematically valid when 2 <= n_labels <= n_samples - 1
+        # Silhouette score only mathematically valid when 2 <= n_labels <= n_samples - 1.
+        # Bound pairwise distance matrix memory with reproducible sampling for large datasets.
+        from app.core.config import settings as _settings
+        sil_cap = max(10, int(getattr(_settings, "SILHOUETTE_MAX_SAMPLES", 1000)))
         sil_score: Optional[float] = None
+        sil_sampled = False
+        sil_sample_size = 0
         if 2 <= len(unique_labels) < n_samples:
-            sil_score = _safe_round(float(silhouette_score(X_scaled, labels_arr)), 4)
+            sil_sampled = n_samples > sil_cap
+            sil_sample_size = sil_cap if sil_sampled else n_samples
+            sil_score = _safe_round(
+                float(
+                    silhouette_score(
+                        X_scaled,
+                        labels_arr,
+                        sample_size=sil_cap if sil_sampled else None,
+                        random_state=random_state if sil_sampled else None,
+                    )
+                ),
+                4,
+            )
 
         # PCA 2D coordinates strictly for visualization when >= 2 features exist
         pca_coords: Optional[np.ndarray] = None
@@ -454,7 +471,13 @@ class MLEngineService:
             "dropped_missing_rows": int(dropped_rows),
             "inertia": _safe_round(float(km.inertia_), 4),
             "silhouette_score": sil_score,
-            "evaluation_note": "Unsupervised clustering measures separation (silhouette), not prediction accuracy.",
+            "silhouette_sampled": sil_sampled,
+            "silhouette_sample_size": int(sil_sample_size),
+            "evaluation_note": (
+                f"Unsupervised clustering measures separation (silhouette computed on a reproducible sample of {sil_sample_size} of {n_samples} rows), not prediction accuracy."
+                if sil_sampled
+                else "Unsupervised clustering measures separation (silhouette), not prediction accuracy."
+            ),
             "pca_used": pca_coords is not None,
             "pca_explained_variance_ratio": pca_variance,
             "cluster_summaries": cluster_summaries,

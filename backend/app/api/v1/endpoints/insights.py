@@ -1,14 +1,22 @@
 import os
 import logging
+import tempfile
 from datetime import datetime
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from pydantic import BaseModel, ConfigDict
 
 from app.core.database import get_db
+from app.core.object_storage import (
+    StorageError,
+    check_workspace_storage_quota,
+    get_object_storage,
+    make_workspace_object_key,
+    map_storage_error_to_http,
+    record_pending_cleanup_db,
+)
 from app.api.deps import (
     ANALYST_AND_ABOVE,
     WorkspaceAccess,
@@ -121,28 +129,24 @@ async def generate_and_log_report(
     workspace_id = access.workspace_id
     if payload.format.upper() == "PPTX":
         try:
-            # Fallback to defaults if sections are omitted
             sections = payload.selected_sections or ["Data Health Scorecard", "What-If Simulation Projections", "Customer Segmentation Badges"]
-            file_path = await report_generator_service.generate_executive_presentation(
+            report_rec, dl_name = await report_generator_service.generate_executive_presentation_record(
                 workspace_id=workspace_id,
                 selected_sections=sections,
-                db=db
+                db=db,
             )
-            if not os.path.exists(file_path):
-                raise HTTPException(status_code=500, detail="Generated presentation file not found on server.")
-
-            return FileResponse(
-                file_path,
+            return await get_object_storage().abuild_download_response(
+                report_rec.file_path,
+                filename=dl_name,
                 media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                filename=os.path.basename(file_path),
-                headers={
-                    "Content-Disposition": f"attachment; filename={os.path.basename(file_path)}",
-                    "Access-Control-Expose-Headers": "Content-Disposition"
-                }
+                workspace_id=workspace_id,
+                extra_headers={"Access-Control-Expose-Headers": "Content-Disposition"},
             )
+        except StorageError as exc:
+            raise map_storage_error_to_http(exc)
         except Exception as e:
-            logger.error(f"Failed to generate PPTX report: {e}")
-            raise HTTPException(status_code=500, detail=f"Failed to generate slide presentation: {str(e)}")
+            logger.error(f"Failed to generate PPTX report: {type(e).__name__}")
+            raise HTTPException(status_code=500, detail="Failed to generate slide presentation.")
             
     elif payload.format.upper() == "PDF":
         # Pull the most recent dataset
@@ -159,13 +163,15 @@ async def generate_and_log_report(
                 status_code=400,
                 detail="Dataset diagnostics not initialized. Please profile the dataset first."
             )
-            
+
+        storage = get_object_storage()
+        tmp_dir_obj = tempfile.TemporaryDirectory(prefix="dlz_ins_") if storage.is_cloud else None
         try:
             from app.core.storage import get_workspace_dir, to_portable_path
-            workspace_reports_dir = str(get_workspace_dir(workspace_id, "reports"))
+            out_dir = tmp_dir_obj.name if tmp_dir_obj is not None else str(get_workspace_dir(workspace_id, "reports"))
 
             output_filename = f"report_{dataset.uuid}_{int(datetime.now().timestamp())}.pdf"
-            output_path = os.path.join(workspace_reports_dir, output_filename)
+            output_path = os.path.join(out_dir, output_filename)
 
             html_content = report_engine_service.generate_report_html(
                 dataset_metadata={
@@ -179,38 +185,70 @@ async def generate_and_log_report(
             )
 
             compiled_path = report_engine_service.compile_html_to_pdf(html_content, output_path)
+            compiled_size = os.path.getsize(compiled_path) if os.path.exists(compiled_path) else 0
+            is_html = compiled_path.endswith(".html")
+            media_type = "text/html" if is_html else "application/pdf"
+            stored_name = os.path.basename(compiled_path)
+            download_name = f"report_{dataset.filename}.{'html' if is_html else 'pdf'}"
 
-            # Log the compiled report in canonical reports table with portable path
+            try:
+                await check_workspace_storage_quota(db, workspace_id, compiled_size)
+            except HTTPException:
+                if not storage.is_cloud and os.path.exists(compiled_path):
+                    try:
+                        os.remove(compiled_path)
+                    except OSError:
+                        pass
+                raise
+
+            if storage.is_cloud:
+                obj_key = make_workspace_object_key(workspace_id, "reports", stored_name)
+                stored_ref = await storage.aupload_file(
+                    compiled_path,
+                    obj_key,
+                    content_type=media_type,
+                    workspace_id=workspace_id,
+                )
+            else:
+                stored_ref = to_portable_path(compiled_path)
+
+            # Log the compiled report in canonical reports table with portable path and exact size
             db_report = Report(
                 workspace_id=workspace_id,
                 dataset_uuid=dataset.uuid,
-                report_type="HTML" if compiled_path.endswith(".html") else "PDF",
+                report_type="HTML" if is_html else "PDF",
                 title=payload.title or "Executive Data Summary Report",
-                status="completed",
-                file_path=to_portable_path(compiled_path),
+                status="completed_html_fallback" if is_html else "completed",
+                file_path=stored_ref,
+                file_size=compiled_size,
             )
             db.add(db_report)
-            await db.commit()
-            
-            if compiled_path.endswith(".html"):
-                media_type = "text/html"
-                download_name = f"report_{dataset.filename}.html"
-            else:
-                media_type = "application/pdf"
-                download_name = f"report_{dataset.filename}.pdf"
-                
-            return FileResponse(
-                compiled_path,
-                media_type=media_type,
+            try:
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                if storage.is_cloud:
+                    try:
+                        await storage.adelete(stored_ref, workspace_id=workspace_id)
+                    except StorageError as clean_exc:
+                        await record_pending_cleanup_db(db, stored_ref, workspace_id, str(clean_exc))
+                raise
+
+            return await storage.abuild_download_response(
+                stored_ref,
                 filename=download_name,
-                headers={
-                    "Content-Disposition": f"attachment; filename={download_name}",
-                    "Access-Control-Expose-Headers": "Content-Disposition"
-                }
+                media_type=media_type,
+                workspace_id=workspace_id,
+                extra_headers={"Access-Control-Expose-Headers": "Content-Disposition"},
             )
+        except StorageError as exc:
+            raise map_storage_error_to_http(exc)
         except Exception as e:
-            logger.error(f"Failed to generate PDF report: {e}")
-            raise HTTPException(status_code=500, detail=f"Failed to compile PDF report: {str(e)}")
+            logger.error(f"Failed to generate PDF report: {type(e).__name__}")
+            raise HTTPException(status_code=500, detail="Failed to compile PDF report.")
+        finally:
+            if tmp_dir_obj is not None:
+                tmp_dir_obj.cleanup()
             
     else:
         raise HTTPException(

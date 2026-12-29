@@ -13,7 +13,7 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 from app.core.config import settings
-from app.core.database import normalize_database_url
+from app.core.database import parse_database_url
 from app.models.base import Base
 
 # Import all models to register metadata
@@ -30,6 +30,8 @@ from app.models.schema_mapper import SchemaMapping  # noqa: F401
 from app.models.insight import Insight, Report  # noqa: F401
 from app.models.integration import Integration  # noqa: F401
 from app.models.template import Template  # noqa: F401
+from app.models.report_share import ReportShareLink, DigestDeliveryLog  # noqa: F401
+from app.models.storage_cleanup import PendingStorageCleanup  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:
@@ -38,13 +40,15 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
-def get_url() -> str:
-    return normalize_database_url(config.get_main_option("sqlalchemy.url") or settings.DATABASE_URL)
+def get_url_and_connect_args() -> tuple[str, dict]:
+    raw = config.get_main_option("sqlalchemy.url") or settings.DATABASE_URL
+    return parse_database_url(raw, env=settings.ENV)
 
 
 def run_migrations_offline() -> None:
+    url, _ = get_url_and_connect_args()
     context.configure(
-        url=get_url(),
+        url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -53,19 +57,36 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _ensure_alembic_version_width(connection: Connection) -> None:
+    """Allow revision IDs longer than Alembic's default VARCHAR(32) on PostgreSQL."""
+    if connection.dialect.name == "postgresql":
+        connection.exec_driver_sql(
+            "CREATE TABLE IF NOT EXISTS alembic_version ("
+            "version_num VARCHAR(64) NOT NULL, "
+            "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)"
+            ")"
+        )
+        connection.exec_driver_sql(
+            "ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(64)"
+        )
+
+
 def do_run_migrations(connection: Connection) -> None:
     context.configure(connection=connection, target_metadata=target_metadata)
     with context.begin_transaction():
+        _ensure_alembic_version_width(connection)
         context.run_migrations()
 
 
 async def run_async_migrations() -> None:
+    url, connect_args = get_url_and_connect_args()
     configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = get_url()
+    configuration["sqlalchemy.url"] = url
     connectable = async_engine_from_config(
         configuration,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=connect_args,
     )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

@@ -18,6 +18,7 @@ _WEAK_SECRET_KEYS = {
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Datalyze AI"
     API_V1_STR: str = "/api/v1"
+    ENV: str = "development"  # development | staging | production | test
 
     # Security — MUST be provided via environment or backend/.env (no weak fallback)
     SECRET_KEY: str
@@ -31,19 +32,48 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite+aiosqlite:///./datalyze.db"
 
     # Storage & Ingestion Limits
+    STORAGE_BACKEND: str = "local"  # local | supabase
     STORAGE_DIR: str = "./storage"
     MAX_UPLOAD_SIZE_MB: int = 50
+    MAX_WORKSPACE_STORAGE_MB: int = 50
+    MAX_GLOBAL_STORAGE_MB: int = 800
+
+    # Optional compiled React frontend dist directory (auto-detected if present)
+    FRONTEND_DIST_DIR: str = ""
+
+    # Supabase Private Object Storage (required when STORAGE_BACKEND=supabase or ENV=production)
+    SUPABASE_URL: str = ""
+    SUPABASE_SECRET_KEY: str = ""
+    SUPABASE_STORAGE_BUCKET: str = ""
+
+    # Analytics & Memory Safeguards (tuned for single-worker 512 MB deployments)
+    MAX_ANALYTICS_ROWS: int = 100_000
+    SILHOUETTE_MAX_SAMPLES: int = 1000
+    MAX_CONCURRENT_HEAVY_TASKS: int = 2
 
     # Groq Cloud
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-20b"
 
-    # SMTP Configuration
+    # SMTP Configuration (set SMTP_ENABLED=false on free-tier hosts that block outbound SMTP)
+    SMTP_ENABLED: bool = True
     SMTP_HOST: str = "localhost"
     SMTP_PORT: int = 1025
     SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     SMTP_FROM: str = ""
+
+    @property
+    def is_production(self) -> bool:
+        return (self.ENV or "").strip().lower() == "production"
+
+    @field_validator("ENV")
+    @classmethod
+    def validate_env(cls, value: str) -> str:
+        cleaned = (value or "development").strip().lower()
+        if cleaned not in {"development", "staging", "production", "test"}:
+            raise ValueError("ENV must be one of: development, staging, production, test.")
+        return cleaned
 
     @field_validator("SECRET_KEY")
     @classmethod

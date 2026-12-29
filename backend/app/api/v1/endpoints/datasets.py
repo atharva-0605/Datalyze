@@ -1,6 +1,6 @@
+import logging
 import os
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, Form, Response, Query
-from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -8,7 +8,14 @@ from typing import List, Dict, Any, Optional
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.storage import resolve_stored_path, to_portable_path
+from app.core.object_storage import (
+    StorageError,
+    StorageNotFoundError,
+    check_workspace_storage_quota,
+    get_object_storage,
+    map_storage_error_to_http,
+    record_pending_cleanup_db,
+)
 from app.api.deps import (
     ANALYST_AND_ABOVE,
     WorkspaceAccess,
@@ -23,6 +30,7 @@ from app.services.ingestion import ingestion_service
 from app.services.doctor import doctor_service
 from app.services.nlp_querying import nlp_querying_service
 
+logger = logging.getLogger("app.api.v1.datasets")
 router = APIRouter()
 
 class HealOptionsRequest(BaseModel):
@@ -61,124 +69,166 @@ async def upload_dataset(
     """Validates, profiles, and stores an uploaded dataset while always preserving the original file."""
     workspace_id = access.workspace_id
     current_user = access.user
-    # 1. Stream & validate file into workspace-isolated storage
-    ingested = await ingestion_service.save_uploaded_file(file, workspace_id)
-    src_path = ingested["abs_path"]
+    # 1. Stage & validate file locally first (avoids wasting cloud upload on bad/empty/over-quota files)
+    staged = await ingestion_service.stage_uploaded_file(file, workspace_id)
+    src_path = staged["abs_path"]
+    storage = get_object_storage()
+    uploaded_to_cloud = False
 
-    # Validate optional template_id against templates table
-    valid_template_id = None
-    if template_id is not None:
-        tpl_res = await db.execute(select(Template).where(Template.id == template_id))
-        if tpl_res.scalars().first():
-            valid_template_id = template_id
-
-    # Apply explicit user-approved column mappings on a clean load (if requested)
     try:
-        df, meta = doctor_service.load_dataframe_with_meta(src_path, sheet_name=sheet_name)
-    except ValueError as val_err:
-        if os.path.exists(src_path):
-            os.remove(src_path)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(val_err))
-    except Exception:
-        if os.path.exists(src_path):
-            os.remove(src_path)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unable to parse the uploaded dataset file.")
+        # Enforce per-workspace storage quota before persisting to cloud/DB
+        await check_workspace_storage_quota(db, workspace_id, staged["file_size"])
 
-    if df.shape[0] == 0 or df.shape[1] == 0:
-        if os.path.exists(src_path):
-            os.remove(src_path)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded dataset contains no data rows or columns.")
+        # Validate optional template_id against templates table
+        valid_template_id = None
+        if template_id is not None:
+            tpl_res = await db.execute(select(Template).where(Template.id == template_id))
+            if tpl_res.scalars().first():
+                valid_template_id = template_id
 
-    if mappings:
+        # Parse & profile locally from staged path (zero extra cloud round-trip)
         try:
-            import json
-            mapping_dict = json.loads(mappings)
-            if isinstance(mapping_dict, dict) and mapping_dict:
-                rename_map = {k: v for k, v in mapping_dict.items() if k in df.columns and isinstance(v, str) and v.strip()}
-                if rename_map:
-                    df = df.rename(columns=rename_map)
-        except Exception as map_err:
-            import logging
-            logging.getLogger("app.api.v1.datasets").warning(f"Ignored invalid column mappings: {map_err}")
+            df, meta = doctor_service.load_dataframe_with_meta(src_path, sheet_name=sheet_name)
+        except ValueError as val_err:
+            if not staged["is_temp"] and os.path.exists(src_path):
+                os.remove(src_path)
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(val_err))
+        except Exception:
+            if not staged["is_temp"] and os.path.exists(src_path):
+                os.remove(src_path)
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unable to parse the uploaded dataset file.")
 
-    # 2. Profile original dataset cleanly (single parse, vectorized operations)
-    profile = doctor_service.profile_dataframe(df, meta=meta)
+        if df.shape[0] == 0 or df.shape[1] == 0:
+            if not staged["is_temp"] and os.path.exists(src_path):
+                os.remove(src_path)
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded dataset contains no data rows or columns.")
 
-    # 3. Persist original untouched Dataset record
-    db_dataset = Dataset(
-        uuid=ingested["uuid"],
-        filename=ingested["filename"],
-        storage_path=ingested["storage_path"],
-        file_size=ingested["file_size"],
-        content_type=ingested["content_type"],
-        row_count=profile["summary"].get("total_rows"),
-        column_count=profile["summary"].get("total_columns"),
-        health_score=profile["health_score"],
-        health_report=profile,
-        workspace_id=workspace_id,
-        uploaded_by_id=current_user.id,
-        template_id=valid_template_id,
-        template_key=(template_key.strip()[:100] if template_key else None),
-    )
+        if mappings:
+            try:
+                import json
+                mapping_dict = json.loads(mappings)
+                if isinstance(mapping_dict, dict) and mapping_dict:
+                    rename_map = {k: v for k, v in mapping_dict.items() if k in df.columns and isinstance(v, str) and v.strip()}
+                    if rename_map:
+                        df = df.rename(columns=rename_map)
+            except Exception as map_err:
+                logger.warning(f"Ignored invalid column mappings: {map_err}")
 
-    db.add(db_dataset)
-    await db.commit()
-    await db.refresh(db_dataset)
+        # 2. Profile original dataset cleanly (single parse, vectorized operations)
+        profile = doctor_service.profile_dataframe(df, meta=meta)
 
-    # 4. Trigger statistical drift evaluation
-    try:
-        from app.services.drift_monitor import drift_monitor_service
-        await drift_monitor_service.evaluate_dataset_drift(
+        # 3. Upload staged file to cloud storage if enabled
+        stored_ref = await ingestion_service.commit_staged_file(staged, workspace_id)
+        uploaded_to_cloud = storage.is_cloud
+
+        # 4. Persist original untouched Dataset record
+        db_dataset = Dataset(
+            uuid=staged["uuid"],
+            filename=staged["filename"],
+            storage_path=stored_ref,
+            file_size=staged["file_size"],
+            content_type=staged["content_type"],
+            row_count=profile["summary"].get("total_rows"),
+            column_count=profile["summary"].get("total_columns"),
+            health_score=profile["health_score"],
+            health_report=profile,
             workspace_id=workspace_id,
-            upload_id=db_dataset.uuid,
-            df=df,
-            db=db
+            uploaded_by_id=current_user.id,
+            template_id=valid_template_id,
+            template_key=(template_key.strip()[:100] if template_key else None),
         )
-    except Exception as drift_err:
-        import logging
-        logging.getLogger("app.api.v1.datasets").error(f"Error evaluating dataset drift during upload: {drift_err}")
 
-    # 5. Only create a separate cleaned copy on upload if user opted into structural cleaning (drop_duplicates / fill_missing)
-    if drop_duplicates or fill_missing:
+        db.add(db_dataset)
         try:
-            healed_path, changes, healed_profile = doctor_service.heal_dataset(
-                storage_path=db_dataset.storage_path,
-                drop_duplicates=drop_duplicates,
-                fill_missing=fill_missing,
-                trim_whitespace=trim_whitespace,
-                coerce_types=True,
-                workspace_id=workspace_id,
-                sheet_name=sheet_name,
-            )
-            healed_profile["original_dataset_uuid"] = db_dataset.uuid
-            healed_profile["cleaning_changes"] = changes
-            resolved_healed = resolve_stored_path(healed_path)
-            base_clean_name = db_dataset.filename
-            if base_clean_name.lower().startswith("healed_"):
-                base_clean_name = base_clean_name[7:]
-            cleaned_ds = Dataset(
-                filename=f"healed_{base_clean_name}",
-                storage_path=to_portable_path(resolved_healed),
-                file_size=resolved_healed.stat().st_size if resolved_healed.exists() else 0,
-                content_type=db_dataset.content_type,
-                row_count=healed_profile["summary"].get("total_rows"),
-                column_count=healed_profile["summary"].get("total_columns"),
-                health_score=healed_profile["health_score"],
-                health_report=healed_profile,
-                workspace_id=workspace_id,
-                uploaded_by_id=current_user.id,
-                template_id=valid_template_id,
-                template_key=db_dataset.template_key,
-            )
-            db.add(cleaned_ds)
             await db.commit()
-            await db.refresh(cleaned_ds)
-            return cleaned_ds
-        except Exception as clean_err:
-            import logging
-            logging.getLogger("app.api.v1.datasets").error(f"Upload-time cleaning failed; original preserved: {clean_err}")
+            await db.refresh(db_dataset)
+        except Exception:
+            await db.rollback()
+            if uploaded_to_cloud:
+                try:
+                    await storage.adelete(stored_ref, workspace_id=workspace_id)
+                except StorageError as clean_exc:
+                    await record_pending_cleanup_db(db, stored_ref, workspace_id, str(clean_exc))
+            elif os.path.exists(src_path):
+                try:
+                    os.remove(src_path)
+                except OSError:
+                    pass
+            raise
 
-    return db_dataset
+        # 5. Trigger statistical drift evaluation
+        try:
+            from app.services.drift_monitor import drift_monitor_service
+            await drift_monitor_service.evaluate_dataset_drift(
+                workspace_id=workspace_id,
+                upload_id=db_dataset.uuid,
+                df=df,
+                db=db
+            )
+        except Exception as drift_err:
+            logger.error(f"Error evaluating dataset drift during upload: {drift_err}")
+
+        # 6. Only create a separate cleaned copy on upload if user opted into structural cleaning (drop_duplicates / fill_missing)
+        if drop_duplicates or fill_missing:
+            healed_path = None
+            try:
+                healed_path, changes, healed_profile = doctor_service.heal_dataset(
+                    storage_path=src_path,
+                    drop_duplicates=drop_duplicates,
+                    fill_missing=fill_missing,
+                    trim_whitespace=trim_whitespace,
+                    coerce_types=True,
+                    workspace_id=workspace_id,
+                    sheet_name=sheet_name,
+                    source_filename=db_dataset.filename,
+                )
+                healed_size = int(changes.get("healed_file_size") or 0)
+                healed_profile["original_dataset_uuid"] = db_dataset.uuid
+                healed_profile["cleaning_changes"] = changes
+                base_clean_name = db_dataset.filename
+                if base_clean_name.lower().startswith("healed_"):
+                    base_clean_name = base_clean_name[7:]
+                cleaned_ds = Dataset(
+                    filename=f"healed_{base_clean_name}",
+                    storage_path=healed_path,
+                    file_size=healed_size,
+                    content_type=db_dataset.content_type,
+                    row_count=healed_profile["summary"].get("total_rows"),
+                    column_count=healed_profile["summary"].get("total_columns"),
+                    health_score=healed_profile["health_score"],
+                    health_report=healed_profile,
+                    workspace_id=workspace_id,
+                    uploaded_by_id=current_user.id,
+                    template_id=valid_template_id,
+                    template_key=db_dataset.template_key,
+                )
+                db.add(cleaned_ds)
+                await db.commit()
+                await db.refresh(cleaned_ds)
+                return cleaned_ds
+            except Exception as clean_err:
+                await db.rollback()
+                if healed_path:
+                    try:
+                        await storage.adelete(healed_path, workspace_id=workspace_id)
+                    except StorageError as clean_exc:
+                        await record_pending_cleanup_db(db, healed_path, workspace_id, str(clean_exc))
+                logger.error(f"Upload-time cleaning failed; original preserved: {type(clean_err).__name__}")
+
+        return db_dataset
+    except HTTPException:
+        if staged["is_temp"]:
+            ingestion_service.cleanup_staged_file(staged)
+        else:
+            if not uploaded_to_cloud and os.path.exists(src_path) and "db_dataset" not in locals():
+                try:
+                    os.remove(src_path)
+                except OSError:
+                    pass
+        raise
+    finally:
+        if staged["is_temp"]:
+            ingestion_service.cleanup_staged_file(staged)
 
 @router.get("/", response_model=List[DatasetRead])
 async def list_datasets(
@@ -236,6 +286,8 @@ async def heal_dataset(
             detail="Dataset not found."
         )
         
+    await check_workspace_storage_quota(db, workspace_id, int(dataset.file_size or 0))
+    storage = get_object_storage()
     try:
         sheet_name = (dataset.health_report or {}).get("ingestion_meta", {}).get("selected_sheet")
         healed_path, changes, new_profile = doctor_service.heal_dataset(
@@ -249,12 +301,14 @@ async def heal_dataset(
             workspace_id=workspace_id,
             sheet_name=sheet_name,
         )
+    except StorageError as exc:
+        raise map_storage_error_to_http(exc)
     except Exception:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, 
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to clean dataset safely."
         )
-        
+
     # Write healed copy metadata to DB (preserves template linkage & original reference)
     base_name = dataset.filename
     healed_filename = base_name if base_name.lower().startswith("healed_") else f"healed_{base_name}"
@@ -263,11 +317,11 @@ async def heal_dataset(
     new_profile["original_dataset_uuid"] = dataset.uuid
     new_profile["cleaning_changes"] = changes
 
-    resolved_healed = resolve_stored_path(healed_path)
+    healed_size = int(changes.get("healed_file_size") or 0)
     healed_dataset = Dataset(
         filename=healed_filename,
-        storage_path=to_portable_path(resolved_healed),
-        file_size=resolved_healed.stat().st_size if resolved_healed.exists() else 0,
+        storage_path=healed_path,
+        file_size=healed_size,
         content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if healed_filename.lower().endswith(".xlsx") else dataset.content_type,
         row_count=new_profile["summary"].get("total_rows"),
         column_count=new_profile["summary"].get("total_columns"),
@@ -278,10 +332,18 @@ async def heal_dataset(
         template_id=dataset.template_id,
         template_key=dataset.template_key,
     )
-        
+
     db.add(healed_dataset)
-    await db.commit()
-    await db.refresh(healed_dataset)
+    try:
+        await db.commit()
+        await db.refresh(healed_dataset)
+    except Exception:
+        await db.rollback()
+        try:
+            await storage.adelete(healed_path, workspace_id=workspace_id)
+        except StorageError as clean_exc:
+            await record_pending_cleanup_db(db, healed_path, workspace_id, str(clean_exc))
+        raise
     
     return DatasetHealResponse(
         dataset_uuid=healed_dataset.uuid,
@@ -336,7 +398,7 @@ async def get_dataset_ai_summary(
     # Always compute fresh deterministic structured insights from actual dataset file
     stats = None
     try:
-        df = doctor_service.load_dataframe(dataset.storage_path)
+        df = doctor_service.load_dataframe(dataset.storage_path, workspace_id=workspace_id)
         stats = analytics_engine_service.compute_stats(df)
     except Exception:
         stats = None
@@ -441,7 +503,7 @@ async def query_dataset_nlp(
         )
         
     try:
-        df = doctor_service.load_dataframe(dataset.storage_path)
+        df = doctor_service.load_dataframe(dataset.storage_path, workspace_id=workspace_id)
         nlp_response = await nlp_querying_service.process_chat_query(
             user_question=payload.question,
             df=df,
@@ -482,17 +544,7 @@ async def get_dataset_records(
         )
         
     try:
-        resolved_path = resolve_stored_path(dataset.storage_path)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset storage file not found.")
-    if not resolved_path.exists():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Dataset storage file not found."
-        )
-        
-    try:
-        df = doctor_service.load_dataframe(str(resolved_path))
+        df = doctor_service.load_dataframe(dataset.storage_path, workspace_id=workspace_id)
         import pandas as pd
         import numpy as np
         total_rows = len(df)
@@ -506,10 +558,17 @@ async def get_dataset_records(
         response.headers["X-Is-Truncated"] = "true" if is_truncated else "false"
         response.headers["Access-Control-Expose-Headers"] = "X-Total-Rows, X-Returned-Rows, X-Is-Truncated"
         return records
-    except Exception as e:
+    except (FileNotFoundError, StorageNotFoundError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Dataset storage file not found."
+        )
+    except StorageError as exc:
+        raise map_storage_error_to_http(exc)
+    except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to load records from dataset file: {str(e)}"
+            detail="Failed to load records from dataset file."
         )
 
 @router.get("/{dataset_id}/download-healed")
@@ -518,7 +577,7 @@ async def download_healed_dataset(
     workspace_id: int = Depends(get_current_workspace_id),
     db: AsyncSession = Depends(get_db)
 ):
-    """Fetches the dataset entry from SQLite database and streams the cleaned document back to the client."""
+    """Fetches the dataset entry and streams the cleaned document back to the client."""
     result = await db.execute(
         select(Dataset).where(
             Dataset.uuid == dataset_id,
@@ -532,17 +591,7 @@ async def download_healed_dataset(
             detail="Dataset not found or unauthorized access."
         )
 
-    try:
-        resolved_dl = resolve_stored_path(dataset.storage_path)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cleaned dataset file not found in storage.")
-    if not resolved_dl.exists():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Cleaned dataset file not found in storage."
-        )
-
-    _, ext = os.path.splitext(resolved_dl.name.lower())
+    _, ext = os.path.splitext(dataset.storage_path.lower())
     media_type_map = {
         ".csv": "text/csv",
         ".json": "application/json",
@@ -551,12 +600,15 @@ async def download_healed_dataset(
     }
     media_type = media_type_map.get(ext, "application/octet-stream")
     download_name = dataset.filename if dataset.filename.lower().startswith("healed_") else f"healed_{dataset.filename}"
-    return FileResponse(
-        path=str(resolved_dl),
-        media_type=media_type,
-        filename=download_name,
-        headers={"Content-Disposition": f"attachment; filename={download_name}"}
-    )
+    try:
+        return await get_object_storage().abuild_download_response(
+            dataset.storage_path,
+            filename=download_name,
+            media_type=media_type,
+            workspace_id=workspace_id,
+        )
+    except StorageError as exc:
+        raise map_storage_error_to_http(exc)
 
 @router.get("/{dataset_id}/download")
 async def download_dataset_file(
@@ -577,14 +629,8 @@ async def download_dataset_file(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Dataset not found or unauthorized access."
         )
-    try:
-        resolved_dl = resolve_stored_path(dataset.storage_path)
-    except ValueError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset file not found in storage.")
-    if not resolved_dl.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset file not found in storage.")
 
-    _, ext = os.path.splitext(resolved_dl.name.lower())
+    _, ext = os.path.splitext(dataset.storage_path.lower())
     media_type_map = {
         ".csv": "text/csv",
         ".json": "application/json",
@@ -592,12 +638,15 @@ async def download_dataset_file(
         ".xls": "application/vnd.ms-excel",
     }
     media_type = media_type_map.get(ext, "application/octet-stream")
-    return FileResponse(
-        path=str(resolved_dl),
-        media_type=media_type,
-        filename=dataset.filename,
-        headers={"Content-Disposition": f"attachment; filename={dataset.filename}"}
-    )
+    try:
+        return await get_object_storage().abuild_download_response(
+            dataset.storage_path,
+            filename=dataset.filename,
+            media_type=media_type,
+            workspace_id=workspace_id,
+        )
+    except StorageError as exc:
+        raise map_storage_error_to_http(exc)
 
 
 @router.get("/{dataset_uuid}/anomaly-explanations", response_model=AnomalyExplanationRead)
@@ -629,7 +678,7 @@ async def get_anomaly_explanation(
     from app.services.root_cause_engine import root_cause_engine_service
 
     try:
-        df = doctor_service.load_dataframe(dataset.storage_path)
+        df = doctor_service.load_dataframe(dataset.storage_path, workspace_id=workspace_id)
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

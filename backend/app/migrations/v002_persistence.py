@@ -53,6 +53,18 @@ def _apply_sync(sync_conn) -> bool:
         ).all()
         for ws_id, fp, created_at in legacy_rows:
             norm_fp = str(fp or "").replace("\\", "/")
+            if isinstance(created_at, str):
+                try:
+                    parsed_ts = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                    if parsed_ts.tzinfo is None:
+                        parsed_ts = parsed_ts.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    parsed_ts = datetime.now(timezone.utc)
+            elif isinstance(created_at, datetime):
+                parsed_ts = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
+            else:
+                parsed_ts = datetime.now(timezone.utc)
+            ts_param = parsed_ts.isoformat() if sync_conn.dialect.name == "sqlite" else parsed_ts
             exists = sync_conn.execute(
                 text("SELECT 1 FROM reports WHERE workspace_id = :w AND file_path = :fp;"),
                 {"w": ws_id, "fp": norm_fp},
@@ -63,7 +75,7 @@ def _apply_sync(sync_conn) -> bool:
                         "INSERT INTO reports (workspace_id, report_type, title, status, file_path, created_at) "
                         "VALUES (:w, 'PPTX', 'Migrated Executive Report', 'completed', :fp, :ts);"
                     ),
-                    {"w": ws_id, "fp": norm_fp, "ts": created_at},
+                    {"w": ws_id, "fp": norm_fp, "ts": ts_param},
                 )
 
     if "templates" in tables:

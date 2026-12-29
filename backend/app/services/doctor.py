@@ -9,6 +9,17 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from contextlib import nullcontext
+from pathlib import Path
+import tempfile
+
+from app.core.object_storage import (
+    StorageNotFoundError,
+    get_object_storage,
+    is_bundled_template_path,
+    make_workspace_object_key,
+    to_portable_ref,
+)
 from app.core.storage import ensure_within_dir, get_workspace_dir, resolve_stored_path, to_portable_path
 
 logger = logging.getLogger("app.services.doctor")
@@ -69,22 +80,56 @@ def _detect_csv_format(path: str) -> Tuple[str, str]:
 
 
 class DataDoctorService:
-    def list_excel_sheets(self, storage_path: str) -> List[str]:
-        resolved = str(resolve_stored_path(storage_path))
-        _, ext = os.path.splitext(resolved.lower())
-        if ext not in (".xlsx", ".xls"):
-            return []
-        with pd.ExcelFile(resolved, engine="openpyxl" if ext == ".xlsx" else None) as xf:
-            return list(xf.sheet_names)
+    def _local_read_context(self, storage_path: str, workspace_id: Optional[int] = None):
+        """
+        Resolves an object reference into a local Path context manager.
+        Allows direct local temp/staged files when given an existing absolute path;
+        otherwise delegates to the active object storage backend (downloading & cleaning up on cloud).
+        """
+        if storage_path and os.path.isabs(storage_path) and os.path.exists(storage_path):
+            return nullcontext(Path(storage_path))
+        if is_bundled_template_path(storage_path):
+            resolved = resolve_stored_path(storage_path)
+            if not resolved.exists():
+                raise FileNotFoundError("Dataset template file not found.")
+            return nullcontext(resolved)
+        storage = get_object_storage()
+        return storage.local_file_context(storage_path, workspace_id=workspace_id)
+
+    def list_excel_sheets(self, storage_path: str, workspace_id: Optional[int] = None) -> List[str]:
+        try:
+            with self._local_read_context(storage_path, workspace_id=workspace_id) as local_path:
+                resolved = str(local_path)
+                _, ext = os.path.splitext(resolved.lower())
+                if ext not in (".xlsx", ".xls"):
+                    return []
+                with pd.ExcelFile(resolved, engine="openpyxl" if ext == ".xlsx" else None) as xf:
+                    return list(xf.sheet_names)
+        except StorageNotFoundError as exc:
+            raise FileNotFoundError("Dataset file not found in storage.") from exc
 
     def load_dataframe_with_meta(
         self,
         storage_path: str,
         sheet_name: Optional[str] = None,
         preserve_raw: bool = True,
+        workspace_id: Optional[int] = None,
     ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         """Loads CSV, Excel, or JSON safely with encoding/delimiter/sheet detection."""
-        resolved = str(resolve_stored_path(storage_path))
+        try:
+            with self._local_read_context(storage_path, workspace_id=workspace_id) as local_path:
+                return self._load_dataframe_from_local_path(
+                    str(local_path), sheet_name=sheet_name, preserve_raw=preserve_raw
+                )
+        except StorageNotFoundError as exc:
+            raise FileNotFoundError("Dataset file not found in storage.") from exc
+
+    def _load_dataframe_from_local_path(
+        self,
+        resolved: str,
+        sheet_name: Optional[str] = None,
+        preserve_raw: bool = True,
+    ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         _, ext = os.path.splitext(resolved.lower())
         if not os.path.exists(resolved):
             raise FileNotFoundError("Dataset file not found at resolved storage path.")
@@ -118,7 +163,8 @@ class DataDoctorService:
                 if raw_header and len(raw_header) == len(df.columns):
                     df.columns = raw_header
             elif ext in (".xlsx", ".xls"):
-                sheets = self.list_excel_sheets(resolved)
+                with pd.ExcelFile(resolved, engine="openpyxl" if ext == ".xlsx" else None) as xf:
+                    sheets = list(xf.sheet_names)
                 meta["available_sheets"] = sheets
                 if not sheets:
                     raise ValueError("Excel workbook contains no sheets.")
@@ -144,9 +190,16 @@ class DataDoctorService:
         # Convert empty/whitespace-only cells to NaN consistently for profiling
         return df, meta
 
-    def load_dataframe(self, storage_path: str, sheet_name: Optional[str] = None) -> pd.DataFrame:
+    def load_dataframe(
+        self,
+        storage_path: str,
+        sheet_name: Optional[str] = None,
+        workspace_id: Optional[int] = None,
+    ) -> pd.DataFrame:
         # Downstream analytics/charts/drift/copilot expect standard Pandas inferred dtypes
-        df, _ = self.load_dataframe_with_meta(storage_path, sheet_name=sheet_name, preserve_raw=False)
+        df, _ = self.load_dataframe_with_meta(
+            storage_path, sheet_name=sheet_name, preserve_raw=False, workspace_id=workspace_id
+        )
         return df
 
     def _infer_column_stats(self, series: pd.Series, row_count: int) -> Tuple[str, int, int, Optional[Dict[str, Any]]]:
@@ -238,10 +291,12 @@ class DataDoctorService:
         }
 
     def profile_dataset(
-        self, storage_path: str, sheet_name: Optional[str] = None
+        self, storage_path: str, sheet_name: Optional[str] = None, workspace_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """Performs vectorized, domain-independent quality profiling with transparent scoring."""
-        df, meta = self.load_dataframe_with_meta(storage_path, sheet_name=sheet_name)
+        df, meta = self.load_dataframe_with_meta(
+            storage_path, sheet_name=sheet_name, workspace_id=workspace_id
+        )
         return self.profile_dataframe(df, meta=meta)
 
     def profile_dataframe(
@@ -464,13 +519,18 @@ class DataDoctorService:
         categorical_strategy: str = "mode",
         workspace_id: Optional[int] = None,
         sheet_name: Optional[str] = None,
+        source_filename: Optional[str] = None,
     ) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
         """
         Safely cleans a copy of the dataset without modifying the original file.
         Never drops outliers or valid negative values.
         """
-        resolved_src = resolve_stored_path(storage_path)
-        df, meta = self.load_dataframe_with_meta(str(resolved_src), sheet_name=sheet_name)
+        storage = get_object_storage()
+        with self._local_read_context(storage_path, workspace_id=workspace_id) as resolved_src:
+            df, meta = self._load_dataframe_from_local_path(str(resolved_src), sheet_name=sheet_name)
+            src_name = source_filename or Path(storage_path.replace("\\", "/")).name
+            src_ext = Path(src_name).suffix.lower() or resolved_src.suffix.lower()
+            src_parent = resolved_src.parent
         original_profile = self.profile_dataframe(df, meta=meta)
 
         rows_before = int(df.shape[0])
@@ -572,35 +632,72 @@ class DataDoctorService:
                     }
 
         # Save to separate cleaned file (never overwrite original; avoid healed_healed_ loops)
-        if workspace_id is not None:
-            out_dir = get_workspace_dir(workspace_id, "healed")
-        else:
-            out_dir = resolved_src.parent
-
-        base_name = re.sub(r"^(healed_)+", "", resolved_src.name, flags=re.IGNORECASE)
-        ext = resolved_src.suffix.lower()
+        base_name = re.sub(r"^(healed_)+", "", src_name, flags=re.IGNORECASE)
+        ext = src_ext
         out_name = f"healed_{uuid.uuid4().hex[:8]}_{base_name}"
-        healed_path = ensure_within_dir(out_dir, out_dir / out_name)
+        out_ext = ".xlsx" if ext == ".xls" else ext
+        if ext == ".xls":
+            out_name = str(Path(out_name).with_suffix(".xlsx"))
 
-        try:
-            if ext == ".csv":
-                cleaned.to_csv(str(healed_path), index=False, encoding="utf-8")
-            elif ext in (".xlsx", ".xls"):
-                # Always save cleaned Excel as .xlsx for openpyxl compatibility
-                if ext == ".xls":
-                    healed_path = healed_path.with_suffix(".xlsx")
-                cleaned.to_excel(str(healed_path), index=False, engine="openpyxl")
-            elif ext == ".json":
-                cleaned.to_json(str(healed_path), orient="records", indent=2, date_format="iso")
+        mime_map = {
+            ".csv": "text/csv",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".json": "application/json",
+        }
+
+        if storage.is_cloud:
+            if workspace_id is None:
+                raise ValueError("workspace_id is required to store healed dataset in cloud storage.")
+            fd, tmp_out = tempfile.mkstemp(prefix="dlz_heal_", suffix=out_ext)
+            os.close(fd)
+            healed_local_path = Path(tmp_out)
+            object_key = make_workspace_object_key(workspace_id, "healed", out_name)
+            try:
+                if out_ext == ".csv":
+                    cleaned.to_csv(str(healed_local_path), index=False, encoding="utf-8")
+                elif out_ext == ".xlsx":
+                    cleaned.to_excel(str(healed_local_path), index=False, engine="openpyxl")
+                elif out_ext == ".json":
+                    cleaned.to_json(str(healed_local_path), orient="records", indent=2, date_format="iso")
+                else:
+                    raise ValueError(f"Unsupported output format: {out_ext}")
+
+                healed_size = healed_local_path.stat().st_size
+                healed_profile = self.profile_dataset(str(healed_local_path))
+                healed_ref = storage.upload_file(
+                    healed_local_path,
+                    object_key,
+                    content_type=mime_map.get(out_ext, "application/octet-stream"),
+                    workspace_id=workspace_id,
+                )
+            finally:
+                healed_local_path.unlink(missing_ok=True)
+        else:
+            if workspace_id is not None:
+                out_dir = get_workspace_dir(workspace_id, "healed")
             else:
-                raise ValueError(f"Unsupported output format: {ext}")
+                out_dir = src_parent
 
-            healed_profile = self.profile_dataset(str(healed_path))
-        except Exception:
-            if healed_path.exists():
-                healed_path.unlink(missing_ok=True)
-            raise
+            healed_path = ensure_within_dir(out_dir, out_dir / out_name)
+            try:
+                if out_ext == ".csv":
+                    cleaned.to_csv(str(healed_path), index=False, encoding="utf-8")
+                elif out_ext == ".xlsx":
+                    cleaned.to_excel(str(healed_path), index=False, engine="openpyxl")
+                elif out_ext == ".json":
+                    cleaned.to_json(str(healed_path), orient="records", indent=2, date_format="iso")
+                else:
+                    raise ValueError(f"Unsupported output format: {out_ext}")
 
+                healed_size = healed_path.stat().st_size
+                healed_profile = self.profile_dataset(str(healed_path))
+                healed_ref = to_portable_path(healed_path)
+            except Exception:
+                if healed_path.exists():
+                    healed_path.unlink(missing_ok=True)
+                raise
+
+        changes_made["healed_file_size"] = int(healed_size)
         changes_made["rows_after"] = healed_profile["summary"]["total_rows"]
         changes_made["missing_after"] = healed_profile["summary"]["missing_cells"]
 
@@ -617,7 +714,7 @@ class DataDoctorService:
                 f"{healed_profile['summary']['mismatch_cells']} incompatible value(s) remain."
             )
 
-        return to_portable_path(healed_path), changes_made, healed_profile
+        return healed_ref, changes_made, healed_profile
 
     async def generate_health_summary(self, profile_results: dict) -> str:
         """Asynchronously requests the cloud AI engine to synthesize a data quality executive summary."""

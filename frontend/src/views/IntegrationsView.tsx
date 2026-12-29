@@ -23,6 +23,7 @@ interface IntegrationConfig {
 }
 
 interface SmtpStatus {
+  enabled?: boolean;
   configured: boolean;
   host_configured: boolean;
   port: number;
@@ -182,7 +183,10 @@ export const IntegrationsView: React.FC = () => {
   const emailExists = !!emailItem;
   const emailActive = emailItem ? emailItem.is_active === 1 : false;
 
-  const statusBadgeLabel = !smtpStatus?.configured
+  const emailDisabledOnHost = smtpStatus?.enabled === false;
+  const statusBadgeLabel = emailDisabledOnHost
+    ? 'Email Disabled on Host'
+    : !smtpStatus?.configured
     ? 'Email Not Configured'
     : smtpCheckState === 'authenticated'
     ? `Email Connected (Port ${smtpStatus.port})`
@@ -252,7 +256,7 @@ export const IntegrationsView: React.FC = () => {
                   <h3 className="text-sm font-bold text-[#0F172A]">Email Digest</h3>
                   <span
                     className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-                      !smtpStatus?.configured
+                      emailDisabledOnHost || !smtpStatus?.configured
                         ? 'bg-amber-50 text-amber-800 border-amber-200'
                         : smtpCheckState === 'authenticated'
                         ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
@@ -265,7 +269,9 @@ export const IntegrationsView: React.FC = () => {
                   </span>
                 </div>
                 <p className="text-[11px] text-[#64748B]">
-                  {smtpStatus?.configured
+                  {emailDisabledOnHost
+                    ? smtpStatus?.note || 'Email digest delivery is disabled on this hosted deployment.'
+                    : smtpStatus?.configured
                     ? 'Mail server settings are configured. Test the connection or send a digest manually — server acceptance does not guarantee inbox delivery.'
                     : 'Mail server credentials are not configured on the server yet.'}
                 </p>
@@ -317,13 +323,13 @@ export const IntegrationsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleSendDigestNow}
-                  disabled={!canManageMembers || !smtpStatus?.configured || !emailRecipient.trim() || sendingDigest}
+                  disabled={!canManageMembers || emailDisabledOnHost || !smtpStatus?.configured || !emailRecipient.trim() || sendingDigest}
                   className="flex items-center space-x-1.5 px-3.5 py-2 bg-[#0D9488] hover:bg-[#0F766E] disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-lg text-xs font-semibold cursor-pointer"
                 >
                   {sendingDigest ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                   <span>Send Digest Now</span>
                 </button>
-                {emailItem?.id && smtpStatus?.configured && (
+                {emailItem?.id && !emailDisabledOnHost && smtpStatus?.configured && (
                   <button
                     type="button"
                     onClick={() => handleTestSmtp(emailItem.id!)}

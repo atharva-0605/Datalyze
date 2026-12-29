@@ -52,7 +52,9 @@ async def run_v001_migration(engine: AsyncEngine) -> bool:
         if existing.first() is not None:
             return False
 
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        ts_param = now_iso if conn.dialect.name == "sqlite" else now_dt
 
         # 1. Verified owners: workspace.owner_id points to an existing user
         owner_rows = await conn.execute(
@@ -78,7 +80,7 @@ async def run_v001_migration(engine: AsyncEngine) -> bool:
                         "INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) "
                         "VALUES (:w, :u, 'owner', :ts);"
                     ),
-                    {"w": ws_id, "u": owner_id, "ts": now_iso},
+                    {"w": ws_id, "u": owner_id, "ts": ts_param},
                 )
 
         # 2. Existing non-owner workspace associations (NEVER grant owner implicitly)
@@ -108,7 +110,7 @@ async def run_v001_migration(engine: AsyncEngine) -> bool:
                         "INSERT INTO workspace_memberships (workspace_id, user_id, role, created_at) "
                         "VALUES (:w, :u, :r, :ts);"
                     ),
-                    {"w": ws_id, "u": user_id, "r": mapped_role, "ts": now_iso},
+                    {"w": ws_id, "u": user_id, "r": mapped_role, "ts": ts_param},
                 )
 
         await conn.execute(

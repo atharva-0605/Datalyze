@@ -10,7 +10,7 @@ from typing import List, Optional
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -23,8 +23,16 @@ from app.api.deps import (
     require_workspace_roles,
 )
 from app.core.database import get_db
+from app.core.object_storage import (
+    StorageError,
+    check_workspace_storage_quota,
+    get_object_storage,
+    make_workspace_object_key,
+    map_storage_error_to_http,
+    record_pending_cleanup_db,
+)
 from app.core.rate_limit import client_ip_from_request, rate_limiter
-from app.core.storage import get_storage_root, get_workspace_dir, resolve_stored_path, to_portable_path
+from app.core.storage import get_storage_root, get_workspace_dir, to_portable_path
 from app.models.dataset import Dataset
 from app.models.insight import Report
 from app.schemas.report import ReportRequest
@@ -102,48 +110,100 @@ async def generate_report(
     if not dataset.health_report:
         raise HTTPException(status_code=400, detail="Dataset profile is missing. Please run diagnostics first.")
 
-    workspace_reports_dir = str(get_workspace_dir(workspace_id, "reports"))
+    storage = get_object_storage()
     unique_suffix = uuid.uuid4().hex[:8]
-    output_path = os.path.join(workspace_reports_dir, f"report_{dataset.uuid}_{unique_suffix}.pdf")
+    tmp_dir_obj = tempfile.TemporaryDirectory(prefix="dlz_rep_") if storage.is_cloud else None
+    out_dir = tmp_dir_obj.name if tmp_dir_obj is not None else str(get_workspace_dir(workspace_id, "reports"))
+    output_path = os.path.join(out_dir, f"report_{dataset.uuid}_{unique_suffix}.pdf")
 
-    html_content = report_engine_service.generate_report_html(
-        dataset_metadata={
-            "filename": dataset.filename,
-            "file_size": dataset.file_size,
-            "workspace_id": workspace_id,
-        },
-        profile_report=dataset.health_report,
-        title=payload.title,
-        custom_notes=payload.custom_notes,
-    )
+    try:
+        html_content = report_engine_service.generate_report_html(
+            dataset_metadata={
+                "filename": dataset.filename,
+                "file_size": dataset.file_size,
+                "workspace_id": workspace_id,
+            },
+            profile_report=dataset.health_report,
+            title=payload.title,
+            custom_notes=payload.custom_notes,
+        )
 
-    compiled_path = report_engine_service.compile_html_to_pdf(html_content, output_path)
-    is_html_fallback = compiled_path.endswith(".html")
+        compiled_path = report_engine_service.compile_html_to_pdf(html_content, output_path)
+        compiled_size = os.path.getsize(compiled_path) if os.path.exists(compiled_path) else 0
+        is_html_fallback = compiled_path.endswith(".html")
+        ext = "html" if is_html_fallback else "pdf"
+        stored_name = f"report_{dataset.uuid}_{unique_suffix}.{ext}"
+        media_type = _media_type_for_path(compiled_path)
 
-    db_report = Report(
-        workspace_id=workspace_id,
-        dataset_uuid=dataset.uuid,
-        report_type="HTML" if is_html_fallback else "PDF",
-        title=payload.title,
-        status="completed_html_fallback" if is_html_fallback else "completed",
-        file_path=to_portable_path(compiled_path),
-    )
-    db.add(db_report)
-    await db.commit()
-    await db.refresh(db_report)
+        try:
+            await check_workspace_storage_quota(db, workspace_id, compiled_size)
+        except HTTPException:
+            if not storage.is_cloud and os.path.exists(compiled_path):
+                try:
+                    os.remove(compiled_path)
+                except OSError:
+                    pass
+            raise
 
-    base = dataset.filename.rsplit(".", 1)[0]
-    download_name = f"report_{base}_{unique_suffix}.{'html' if is_html_fallback else 'pdf'}"
-    return FileResponse(
-        compiled_path,
-        media_type=_media_type_for_path(compiled_path),
-        filename=download_name,
-        headers={
-            "X-Report-Id": str(db_report.id),
-            "X-Report-Format": db_report.report_type,
-            "Access-Control-Expose-Headers": "X-Report-Id, X-Report-Format, Content-Disposition",
-        },
-    )
+        if storage.is_cloud:
+            obj_key = make_workspace_object_key(workspace_id, "reports", stored_name)
+            try:
+                stored_ref = await storage.aupload_file(
+                    compiled_path,
+                    obj_key,
+                    content_type=media_type,
+                    workspace_id=workspace_id,
+                )
+            except StorageError as exc:
+                raise map_storage_error_to_http(exc)
+        else:
+            stored_ref = to_portable_path(compiled_path)
+
+        db_report = Report(
+            workspace_id=workspace_id,
+            dataset_uuid=dataset.uuid,
+            report_type="HTML" if is_html_fallback else "PDF",
+            title=payload.title,
+            status="completed_html_fallback" if is_html_fallback else "completed",
+            file_path=stored_ref,
+            file_size=compiled_size,
+        )
+        db.add(db_report)
+        try:
+            await db.commit()
+            await db.refresh(db_report)
+        except Exception:
+            await db.rollback()
+            if storage.is_cloud:
+                try:
+                    await storage.adelete(stored_ref, workspace_id=workspace_id)
+                except StorageError as clean_exc:
+                    await record_pending_cleanup_db(db, stored_ref, workspace_id, str(clean_exc))
+            elif os.path.exists(compiled_path):
+                try:
+                    os.remove(compiled_path)
+                except OSError:
+                    pass
+            raise
+
+        base = dataset.filename.rsplit(".", 1)[0]
+        download_name = f"report_{base}_{unique_suffix}.{ext}"
+        return await storage.abuild_download_response(
+            stored_ref,
+            filename=download_name,
+            media_type=media_type,
+            workspace_id=workspace_id,
+            extra_headers={
+                "X-Report-Id": str(db_report.id),
+                "X-Report-Format": db_report.report_type,
+                "Access-Control-Expose-Headers": "X-Report-Id, X-Report-Format, Content-Disposition",
+            },
+        )
+    except StorageError as exc:
+        raise map_storage_error_to_http(exc)
+    finally:
+        if tmp_dir_obj is not None:
+            tmp_dir_obj.cleanup()
 
 
 @router.get("/{report_id}/download")
@@ -161,18 +221,16 @@ async def download_archived_report(
     if not report:
         raise HTTPException(status_code=404, detail="Report not found in this workspace.")
 
+    dl_name = os.path.basename(report.file_path.replace("\\", "/")) or f"report_{report_id}.pdf"
     try:
-        resolved = resolve_stored_path(report.file_path)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Report file not found in storage.")
-    if not resolved.exists():
-        raise HTTPException(status_code=404, detail="Report file not found on disk.")
-
-    return FileResponse(
-        str(resolved),
-        media_type=_media_type_for_path(str(resolved)),
-        filename=resolved.name,
-    )
+        return await get_object_storage().abuild_download_response(
+            report.file_path,
+            filename=dl_name,
+            media_type=_media_type_for_path(dl_name),
+            workspace_id=access.workspace_id,
+        )
+    except StorageError as exc:
+        raise map_storage_error_to_http(exc)
 
 
 @router.delete("/{report_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -181,7 +239,7 @@ async def delete_archived_report(
     access: WorkspaceAccess = Depends(require_workspace_roles(*ANALYST_AND_ABOVE)),
     db: AsyncSession = Depends(get_db),
 ):
-    """Deletes an archived report, revokes its share links (cascade), and removes its file safely."""
+    """Deletes an archived report, revokes its share links (cascade), and removes its stored object safely."""
     report = (
         await db.execute(
             select(Report).where(Report.id == report_id, Report.workspace_id == access.workspace_id)
@@ -190,15 +248,18 @@ async def delete_archived_report(
     if not report:
         raise HTTPException(status_code=404, detail="Report not found in this workspace.")
 
+    cleanup_err: Optional[str] = None
     try:
-        resolved = resolve_stored_path(report.file_path)
-        if resolved.exists():
-            resolved.unlink(missing_ok=True)
-    except ValueError:
-        logger.warning(f"Skipped unsafe path cleanup for report_id={report_id}")
+        await get_object_storage().adelete(report.file_path, workspace_id=access.workspace_id)
+    except StorageError as exc:
+        cleanup_err = str(exc)
+        logger.warning(f"Storage cleanup recorded for retry (report_id={report_id})")
 
+    report_fp = report.file_path
     await db.delete(report)
     await db.commit()
+    if cleanup_err:
+        await record_pending_cleanup_db(db, report_fp, access.workspace_id, cleanup_err)
     return
 
 
@@ -264,7 +325,7 @@ async def export_bi_report(
         raise HTTPException(status_code=404, detail="Dataset not found in this workspace context.")
 
     try:
-        df = doctor_service.load_dataframe(dataset.storage_path)
+        df = doctor_service.load_dataframe(dataset.storage_path, workspace_id=workspace_id)
     except Exception:
         raise HTTPException(status_code=500, detail="Failed to load dataset for BI export.")
 
@@ -368,23 +429,20 @@ async def generate_executive_presentation_endpoint(
     workspace_id = access.workspace_id
     try:
         from app.services.report_generator import report_generator_service
-        file_path = await report_generator_service.generate_executive_presentation(
+        report_rec, dl_name = await report_generator_service.generate_executive_presentation_record(
             workspace_id=workspace_id,
             selected_sections=payload.selected_sections,
             db=db,
         )
-        if not os.path.exists(file_path):
-            raise HTTPException(status_code=500, detail="Generated presentation file not found on server.")
-
-        return FileResponse(
-            file_path,
+        return await get_object_storage().abuild_download_response(
+            report_rec.file_path,
+            filename=dl_name,
             media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            filename=os.path.basename(file_path),
-            headers={
-                "Content-Disposition": f"attachment; filename={os.path.basename(file_path)}",
-                "Access-Control-Expose-Headers": "Content-Disposition",
-            },
+            workspace_id=workspace_id,
+            extra_headers={"Access-Control-Expose-Headers": "Content-Disposition"},
         )
+    except StorageError as exc:
+        raise map_storage_error_to_http(exc)
     except ValueError as val_err:
         raise HTTPException(status_code=400, detail=str(val_err))
     except Exception:
