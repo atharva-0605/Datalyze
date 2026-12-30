@@ -1,16 +1,17 @@
-# Version control & metadata
+
+# Git & documentation
 .git
 .gitignore
 README.md
 docs/
 
-# Secrets & environment files (never bake into image)
+# Environment files
 .env
 .env.*
 **/.env
 **/.env.*
 
-# Local databases & WAL/SHM artifacts
+# Local databases
 *.db
 *.db-*
 *.sqlite
@@ -18,7 +19,7 @@ docs/
 **/*.db
 **/*.db-*
 
-# Runtime user storage & logs (preserve bundled read-only sample templates)
+# Runtime storage
 backend/storage/workspaces/
 backend/storage/uploads/
 backend/storage/healed/
@@ -27,18 +28,18 @@ backend/storage/exports/
 backend/storage/emails/
 backend/storage/logs/
 backend/storage/backups/
+
+# Bundled templates
 !backend/storage/templates/
 !backend/storage/templates/**
 
-# Personal / ad-hoc files
+# Local files
 *.docx
 *.xlsx
 *.log
 *.tmp
-AI Analyst.docx
-dataset.xlsx
 
-# Caches, virtualenvs, node_modules, tests
+# Python
 __pycache__/
 **/__pycache__/
 **/*.py[cod]
@@ -47,6 +48,8 @@ venv/
 backend/.venv/
 backend/tests/
 .pytest_cache/
+
+# Frontend
 frontend/node_modules/
 frontend/dist/
 frontend/vite.config.ts.timestamp-*

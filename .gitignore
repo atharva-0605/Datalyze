@@ -1,13 +1,12 @@
+
 # Environment & secrets
 .env
-.env.production
-.env.local
-.env.*.local
+.env.*
 *.env
 !.env.example
 !backend/.env.example
 
-# Python & virtual environments
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
@@ -18,7 +17,7 @@ env/
 .mypy_cache/
 .ruff_cache/
 
-# Local databases & journals
+# Local databases
 *.db
 *.db-journal
 *.db-wal
@@ -26,24 +25,25 @@ env/
 *.sqlite
 *.sqlite3
 
-# Runtime storage, uploads, generated reports & logs
+# Runtime storage & logs
 backend/storage/logs/
 backend/storage/workspaces/
 backend/storage/uploads/
+backend/storage/healed/
+backend/storage/reports/
 backend/storage/exports/
 backend/storage/emails/
+backend/storage/backups/
 *.log
 /storage/
 
-# Frontend dependencies, builds & Vite temp files
+# Frontend
 node_modules/
-frontend/node_modules/
-frontend/dist/
 dist/
 vite.config.ts.timestamp-*.mjs
 *.local
 
-# Archify working/receipt files & source spec (final diagrams live in docs/architecture/)
+# Architecture
 .archify/
 docs/architecture/candidate.json
 architecture.browser-check.json
@@ -51,11 +51,11 @@ architecture.delivery.json
 architecture.finalize-summary.json
 architecture.finalize.json
 
-# Private local documents & ad-hoc test datasets
+# Local documents & datasets
 AI Analyst.docx
 dataset.xlsx
 
-# IDE & OS metadata
+# IDE & OS
 .vscode/
 .idea/
 .DS_Store

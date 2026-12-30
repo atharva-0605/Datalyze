@@ -1,5 +1,7 @@
-# Render Blueprint for single free Docker web service deployment of Datalyze AI.
-# No secrets are stored here — supply all `sync: false` values in the Render Dashboard.
+
+# Render deployment
+# Configure secrets in the Render dashboard.
+
 services:
   - type: web
     name: datalyze-ai

@@ -1,5 +1,5 @@
-# Multi-stage production build for Datalyze AI (single free Render web service)
-# Stage 1: Build compiled React + Vite frontend (Node 22 LTS)
+
+# Build frontend
 FROM node:22-alpine AS frontend-builder
 
 WORKDIR /build/frontend
@@ -9,7 +9,7 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2: Python 3.12 runtime serving FastAPI + compiled SPA assets
+# Backend runtime
 FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -23,7 +23,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=10000 \
     FRONTEND_DIST_DIR=/app/frontend/dist
 
-# System dependencies required for WeasyPrint native PDF generation and fonts
+# PDF rendering dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libcairo2 \
     libpango-1.0-0 \
@@ -41,10 +41,7 @@ WORKDIR /app/backend
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy backend source and bundled read-only sample templates (secrets/DBs excluded via .dockerignore)
 COPY backend/ ./
-
-# Copy compiled frontend static assets from Stage 1
 COPY --from=frontend-builder /build/frontend/dist /app/frontend/dist
 
 # Run as non-root user
@@ -56,5 +53,5 @@ USER appuser
 
 EXPOSE 10000
 
-# Run non-destructive Alembic migrations before starting single-worker Uvicorn (no --reload)
+# Apply migrations and start server
 CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000} --workers 1"]
