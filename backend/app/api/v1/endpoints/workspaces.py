@@ -421,7 +421,7 @@ async def create_workspace_invitation(
         "delivery": "manual_token_only",
         "message": (
             "Invitation created. Share this one-time token securely with the recipient "
-            "(automated email delivery is disabled until Phase 3.4)."
+            "(automated invitation emails are not enabled; share manually)."
         ),
     }
 

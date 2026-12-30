@@ -22,7 +22,7 @@ def build_structured_insight_data(
 ) -> Dict[str, Any]:
     """
     Computes rich, factual, domain-independent insight sections strictly from verified
-    dataset profile metrics and Phase 3.2 full-dataset statistics.
+    dataset profile metrics and full-dataset statistics.
     """
     summary = (profile_report or {}).get("summary", {})
     cols_prof = (profile_report or {}).get("columns", {})

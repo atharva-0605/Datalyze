@@ -263,7 +263,7 @@ async def delete_archived_report(
     return
 
 
-# --- Public Report Sharing (Disabled in Phase 5.1.8) ---
+# --- Public Report Sharing (Disabled) ---
 # Existing report_share_links rows are preserved without destructive migrations,
 # and all share creation/listing/revocation/public access endpoints return 410 Gone.
 

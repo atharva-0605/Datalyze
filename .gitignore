@@ -43,8 +43,9 @@ dist/
 vite.config.ts.timestamp-*.mjs
 *.local
 
-# Archify working/receipt files (final docs live in docs/architecture/)
+# Archify working/receipt files & source spec (final diagrams live in docs/architecture/)
 .archify/
+docs/architecture/candidate.json
 architecture.browser-check.json
 architecture.delivery.json
 architecture.finalize-summary.json
