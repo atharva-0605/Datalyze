@@ -53,6 +53,7 @@ class ReportArchiveItem(BaseModel):
     title: Optional[str] = None
     status: str
     file_path: str
+    file_size: Optional[int] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -60,6 +61,7 @@ class ReportArchiveItem(BaseModel):
 
 class PresentationRequest(BaseModel):
     selected_sections: list
+    dataset_uuid: Optional[str] = None
 
 
 def _media_type_for_path(path: str) -> str:
@@ -433,13 +435,18 @@ async def generate_executive_presentation_endpoint(
             workspace_id=workspace_id,
             selected_sections=payload.selected_sections,
             db=db,
+            dataset_uuid=payload.dataset_uuid,
         )
         return await get_object_storage().abuild_download_response(
             report_rec.file_path,
             filename=dl_name,
             media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
             workspace_id=workspace_id,
-            extra_headers={"Access-Control-Expose-Headers": "Content-Disposition"},
+            extra_headers={
+                "X-Report-Id": str(report_rec.id),
+                "X-Report-Format": "PPTX",
+                "Access-Control-Expose-Headers": "X-Report-Id, X-Report-Format, Content-Disposition",
+            },
         )
     except StorageError as exc:
         raise map_storage_error_to_http(exc)

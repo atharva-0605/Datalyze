@@ -24,10 +24,15 @@ from app.models.report_share import DigestDeliveryLog
 from app.models.workspace import Workspace
 from app.services.email_service import (
     build_workspace_digest_content,
-    is_smtp_configured,
-    send_smtp_email,
+    check_email_send_quotas,
+    finalize_email_digest_slot,
+    get_active_email_provider,
+    is_authorized_recipient,
+    is_email_configured,
+    reserve_email_digest_slot,
+    send_email_digest,
     smtp_status_summary,
-    test_smtp_connection,
+    test_email_provider_connection,
     validate_webhook_url,
 )
 
@@ -80,9 +85,12 @@ class DigestTriggerRequest(BaseModel):
 @router.get("/smtp-status")
 async def get_smtp_status(
     access: WorkspaceAccess = Depends(require_workspace_roles(*ALL_WORKSPACE_ROLES)),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Returns non-secret SMTP readiness metadata."""
-    return smtp_status_summary()
+    """Returns non-secret email provider readiness metadata and current workspace quota usage."""
+    summary = smtp_status_summary()
+    summary["usage"] = await check_email_send_quotas(db, access.workspace_id, access.user.id)
+    return summary
 
 
 @router.post("/trigger-digest")
@@ -93,25 +101,25 @@ async def trigger_digest(
 ):
     """
     Authenticated, workspace-scoped manual email digest trigger (Admin/Owner only).
-    Never uses hardcoded recipients, prevents accidental duplicate sends within 10 minutes,
-    and reports honest SMTP acceptance (not inbox delivery guarantees).
+    Supports Brevo HTTPS API (production) and Gmail SMTP (local dev).
+    Enforces authorized recipients, persistent daily quotas, and 10-minute duplicate protection.
     """
     workspace_id = access.workspace_id
-    from app.core.config import settings as _settings
-    if not getattr(_settings, "SMTP_ENABLED", True):
+    provider = get_active_email_provider()
+    if provider == "disabled":
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "Email digest delivery is disabled on this deployment "
-                "(outbound SMTP is unavailable on free-tier hosting)."
+                "Email digest delivery is disabled on this deployment. "
+                "Configure EMAIL_PROVIDER=brevo on Render Free or EMAIL_PROVIDER=smtp locally."
             ),
         )
-    if not is_smtp_configured():
+    if not is_email_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "SMTP is not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, "
-                "SMTP_PASSWORD, and SMTP_FROM in backend/.env to enable email delivery."
+                f"Email provider '{provider}' is not fully configured. "
+                "Verify API key / credentials and sender address on the server."
             ),
         )
 
@@ -137,7 +145,19 @@ async def trigger_digest(
     if not recipient or not _EMAIL_RE.match(recipient):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A valid authorized recipient email must be configured or supplied.",
+            detail="A valid recipient email must be configured or supplied.",
+        )
+
+    recipient = recipient.lower()
+
+    # Fail-closed open-relay protection: only explicitly allowlisted addresses
+    if not await is_authorized_recipient(db, workspace_id, recipient):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "For security, digests can only be sent to addresses explicitly approved in "
+                "EMAIL_ALLOWED_RECIPIENTS (account email ownership is not verified on registration)."
+            ),
         )
 
     ws = (await db.execute(select(Workspace).where(Workspace.id == workspace_id))).scalars().first()
@@ -181,65 +201,55 @@ async def trigger_digest(
         frequency=payload.frequency or "Manual",
     )
 
-    # Guard against accidental duplicate email sends within 10 minutes
-    cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
-    dup = (
-        await db.execute(
-            select(DigestDeliveryLog.id).where(
-                DigestDeliveryLog.workspace_id == workspace_id,
-                DigestDeliveryLog.recipient_email == recipient,
-                DigestDeliveryLog.content_hash == content_hash,
-                DigestDeliveryLog.status == "accepted",
-                DigestDeliveryLog.created_at >= cutoff,
-            )
+    # Atomically reserve a delivery slot (concurrency-safe quotas + 10-minute duplicate guard)
+    outcome, detail_scope, log_id = await reserve_email_digest_slot(
+        db=db,
+        workspace_id=workspace_id,
+        user_id=access.user.id,
+        recipient_email=recipient,
+        frequency=payload.frequency or "Manual",
+        content_hash=content_hash,
+    )
+    if outcome == "quota_exceeded":
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily email digest limit reached for this {detail_scope}. Please try again in 24 hours.",
         )
-    ).scalars().first()
-    if dup is not None:
+    if outcome == "duplicate":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An identical digest was already accepted for this recipient within the last 10 minutes.",
+            detail="An identical digest was already accepted or queued for this recipient within the last 10 minutes.",
         )
 
     try:
-        await asyncio.to_thread(send_smtp_email, recipient, subject, text_body, html_body)
+        send_meta = await send_email_digest(recipient, subject, text_body, html_body)
     except RuntimeError as send_err:
-        db.add(
-            DigestDeliveryLog(
-                workspace_id=workspace_id,
-                triggered_by_id=access.user.id,
-                recipient_email=recipient,
-                frequency=payload.frequency or "Manual",
-                status="failed",
-                content_hash=content_hash,
-                error_summary=str(send_err),
-            )
+        if log_id is not None:
+            await finalize_email_digest_slot(db, log_id, "failed", str(send_err))
+        err_state = getattr(send_err, "state", "failed")
+        http_code = (
+            status.HTTP_429_TOO_MANY_REQUESTS if err_state == "rate_limited"
+            else status.HTTP_502_BAD_GATEWAY
         )
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(send_err),
-        )
+        raise HTTPException(status_code=http_code, detail=str(send_err))
+    except Exception:
+        if log_id is not None:
+            await finalize_email_digest_slot(db, log_id, "failed", "Unexpected email dispatch error.")
+        raise
 
-    log_entry = DigestDeliveryLog(
-        workspace_id=workspace_id,
-        triggered_by_id=access.user.id,
-        recipient_email=recipient,
-        frequency=payload.frequency or "Manual",
-        status="accepted",
-        content_hash=content_hash,
-        error_summary=None,
-    )
-    db.add(log_entry)
-    await db.commit()
-    await db.refresh(log_entry)
+    if log_id is not None:
+        await finalize_email_digest_slot(db, log_id, "accepted", None)
 
+    provider_label = "Brevo email API" if send_meta.get("provider") == "brevo" else "SMTP server"
     return {
         "status": "accepted",
+        "provider": send_meta.get("provider", provider),
+        "message_id": send_meta.get("message_id"),
         "recipient_email": recipient,
-        "delivery_log_id": log_entry.id,
+        "delivery_log_id": log_id,
         "datasets_included": len(datasets_data),
         "insights_included": len(insights_data),
-        "note": "Message accepted by SMTP server. Inbox delivery is not guaranteed.",
+        "note": f"Request accepted by {provider_label}. Inbox delivery is not guaranteed.",
     }
 
 
@@ -379,7 +389,7 @@ async def test_integration_connection(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Integration configuration not found.")
 
     if integration.type == "EMAIL":
-        return await asyncio.to_thread(test_smtp_connection)
+        return await test_email_provider_connection()
     return {
         "ok": False,
         "state": "unsupported",

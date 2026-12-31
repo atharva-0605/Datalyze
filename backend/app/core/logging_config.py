@@ -11,6 +11,7 @@ _SECRET_PATTERNS = [
     (re.compile(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b"), "[REDACTED_JWT]"),
     (re.compile(r"\bgsk_[A-Za-z0-9_\-]{10,}\b"), "[REDACTED_GROQ_KEY]"),
     (re.compile(r"\bsb_secret_[A-Za-z0-9_\-]{10,}\b"), "[REDACTED_SUPABASE_SECRET]"),
+    (re.compile(r"\bxkeysib-[A-Za-z0-9_\-]{10,}\b"), "[REDACTED_BREVO_KEY]"),
 ]
 
 

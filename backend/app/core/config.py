@@ -55,7 +55,19 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-20b"
 
-    # SMTP Configuration (set SMTP_ENABLED=false on free-tier hosts that block outbound SMTP)
+    # Email Delivery Configuration (provider: auto | smtp | brevo | disabled)
+    # In production on Render Free, use EMAIL_PROVIDER=brevo with EMAIL_ENABLED=true
+    EMAIL_ENABLED: bool | None = None
+    EMAIL_PROVIDER: str = "smtp"  # smtp | brevo | disabled
+    EMAIL_FROM_ADDRESS: str = ""
+    EMAIL_FROM_NAME: str = "Datalyze AI"
+    EMAIL_ALLOWED_RECIPIENTS: str = ""  # Optional comma-separated extra approved recipients
+    EMAIL_LIMIT_USER_PER_DAY: int = 5
+    EMAIL_LIMIT_WORKSPACE_PER_DAY: int = 10
+    EMAIL_LIMIT_GLOBAL_PER_DAY: int = 50
+    BREVO_API_KEY: str = ""
+
+    # Legacy SMTP Configuration (preserved for local development; set SMTP_ENABLED=false on Render Free)
     SMTP_ENABLED: bool = True
     SMTP_HOST: str = "localhost"
     SMTP_PORT: int = 1025

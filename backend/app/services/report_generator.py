@@ -49,23 +49,35 @@ class ExecutiveReportGenerator:
         workspace_id: int,
         selected_sections: list,
         db: AsyncSession,
+        dataset_uuid: str | None = None,
     ) -> tuple[Report, str]:
         """
         Generates a professional PowerPoint presentation deck based on the selected sections,
         active dataset stats, what-if simulations, and custom AI executive bullets.
         Persists the PPTX to the active storage backend (local or private Supabase Storage).
         """
-        # 1. Fetch workspace and active dataset details
+        # 1. Fetch workspace and target/active dataset details (strictly workspace-scoped)
         workspace_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
         workspace = workspace_res.scalars().first()
         workspace_name = workspace.name if workspace else f"Workspace {workspace_id}"
 
-        dataset_res = await db.execute(
-            select(Dataset).where(Dataset.workspace_id == workspace_id).order_by(Dataset.created_at.desc())
-        )
-        active_dataset = dataset_res.scalars().first()
-        if not active_dataset:
-            raise ValueError("No active dataset found in the current workspace context to generate a report.")
+        if dataset_uuid:
+            dataset_res = await db.execute(
+                select(Dataset).where(
+                    Dataset.workspace_id == workspace_id,
+                    Dataset.uuid == dataset_uuid,
+                )
+            )
+            active_dataset = dataset_res.scalars().first()
+            if not active_dataset:
+                raise ValueError("Selected dataset was not found in this workspace.")
+        else:
+            dataset_res = await db.execute(
+                select(Dataset).where(Dataset.workspace_id == workspace_id).order_by(Dataset.created_at.desc())
+            )
+            active_dataset = dataset_res.scalars().first()
+            if not active_dataset:
+                raise ValueError("No active dataset found in the current workspace context to generate a report.")
 
         df = doctor_service.load_dataframe(active_dataset.storage_path, workspace_id=workspace_id)
         health_report = active_dataset.health_report or {}

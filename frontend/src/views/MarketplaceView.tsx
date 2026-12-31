@@ -86,56 +86,53 @@ export const MarketplaceView: React.FC = () => {
   };
 
   const mappedTemplates: MappedTemplate[] = templates
-    .filter((t) => {
+    .map((t): MappedTemplate | null => {
       const lower = t.name.toLowerCase();
-      return (
-        lower.includes('student') ||
-        lower.includes('delivery') ||
-        lower.includes('security') ||
-        lower.includes('retail')
-      );
-    })
-    .map((t) => {
-      const lower = t.name.toLowerCase();
-      if (lower.includes('student')) {
+      const csvFile = (t.sample_csv_path || '').replace(/\\/g, '/').split('/').pop()?.toLowerCase() || '';
+
+      if (csvFile === 'student_productivity.csv' || lower.includes('student') || lower.includes('productivity')) {
         return {
           ...t,
           stringId: 'productivity_time',
           displayName: 'Productivity & Time Tracking',
-          summary: 'Sample dataset for exploring study or task durations, scores, and time trends.',
-          highlights: ['Line trend over dates', 'Bar comparisons by category', 'Scatter relationship & distribution'],
+          summary: 'Sample dataset (36 sessions) covering study hours, focus scores, completed tasks, velocity, and subjects.',
+          highlights: ['6 charts: area, line, bars, donut & scatter', 'Study hours, focus & velocity trends', 'Subject, mode & priority cross-filtering'],
           icon: <Clock className="h-7 w-7 text-[#0D9488]" />,
         };
       }
-      if (lower.includes('delivery')) {
+      if (csvFile === 'food_delivery.csv' || lower.includes('delivery') || lower.includes('operations')) {
         return {
           ...t,
           stringId: 'operations_logistics',
           displayName: 'Operations & Logistics',
-          summary: 'Sample dataset for reviewing delivery times, regional volume, and status breakdowns.',
-          highlights: ['Regional bar comparisons', 'Time-based volume line chart', 'Category share donut chart'],
+          summary: 'Sample dataset (36 orders) covering transit time, order values, dispatch fees, ratings, regions, and statuses.',
+          highlights: ['6 charts: line, area, bars, donut & scatter', 'Regional order value & transit comparisons', 'Delivery status share & rating correlation'],
           icon: <Truck className="h-7 w-7 text-amber-600" />,
         };
       }
-      if (lower.includes('security')) {
+      if (csvFile === 'security_auditor.csv' || lower.includes('security') || lower.includes('compliance')) {
         return {
           ...t,
           stringId: 'compliance_audit',
           displayName: 'Compliance & Governance',
-          summary: 'Sample dataset for inspecting approval statuses, event counts, and anomalies.',
-          highlights: ['Status bar breakdown', 'Event count distribution', 'Data quality profiling & cleaning'],
+          summary: 'Sample dataset (36 audits) covering pass rates, confidence scores, flagged incidents, zones, and response times.',
+          highlights: ['6 charts: line, area, bars, donut & scatter', 'Incidents by zone & response time checks', 'Compliance status share & confidence scatter'],
           icon: <ShieldCheck className="h-7 w-7 text-cyan-700" />,
         };
       }
-      return {
-        ...t,
-        stringId: 'commercial_revenue',
-        displayName: 'Commercial Sales & Performance',
-        summary: 'Sample retail-style dataset for exploring totals, averages, and trends over time.',
-        highlights: ['Sales totals by category', 'Temporal line trend chart', 'Correlations & portable HTML export'],
-        icon: <TrendingUp className="h-7 w-7 text-[#059669]" />,
-      };
-    });
+      if (csvFile === 'retail_sales_demo.csv' || lower.includes('retail') || lower.includes('commercial')) {
+        return {
+          ...t,
+          stringId: 'commercial_revenue',
+          displayName: 'Commercial Sales & Performance',
+          summary: 'Sample dataset (36 invoices) covering revenue, gross income, quantities, ratings, cities, and product lines.',
+          highlights: ['6 charts: area, line, bars, donut & scatter', 'Revenue by product line & city income', 'Customer mix donut & unit price scatter'],
+          icon: <TrendingUp className="h-7 w-7 text-[#059669]" />,
+        };
+      }
+      return null;
+    })
+    .filter((t): t is MappedTemplate => t !== null);
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto p-4 md:p-8 font-sans">

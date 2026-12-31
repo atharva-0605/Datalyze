@@ -32,6 +32,24 @@ services:
         sync: false
       - key: GROQ_MODEL
         value: openai/gpt-oss-20b
+      - key: EMAIL_ENABLED
+        value: "false"
+      - key: EMAIL_PROVIDER
+        value: brevo
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
+      - key: EMAIL_FROM_NAME
+        value: Datalyze AI
+      - key: EMAIL_ALLOWED_RECIPIENTS
+        sync: false
+      - key: EMAIL_LIMIT_USER_PER_DAY
+        value: "5"
+      - key: EMAIL_LIMIT_WORKSPACE_PER_DAY
+        value: "10"
+      - key: EMAIL_LIMIT_GLOBAL_PER_DAY
+        value: "50"
       - key: SMTP_ENABLED
         value: "false"
       - key: MAX_UPLOAD_SIZE_MB

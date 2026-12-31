@@ -25,29 +25,29 @@ logger = logging.getLogger("app.database_init")
 
 TEMPLATES_METADATA = {
     "student_productivity.csv": {
-        "name": "Student Productivity (Sample Dataset)",
-        "description": "Demo sample dataset illustrating student milestone time allocation, productivity metrics, and focus velocity streaks.",
-        "default_config_json": '{"growthRate": 0.15, "attritionRate": 0.05, "targetSector": "Productivity", "isSample": true}'
+        "name": "Productivity & Time Tracking (Sample Dataset)",
+        "description": "Demo sample dataset (36 sessions) covering study hours, focus scores, completed tasks, velocity index, subjects, modes, and dates.",
+        "default_config_json": '{"growthRate": 0.0, "attritionRate": 0.0, "targetSector": "Productivity", "templateKey": "productivity_time", "isSample": true, "sampleRows": 36}'
     },
     "food_delivery.csv": {
-        "name": "Food Delivery Operations (Sample Dataset)",
-        "description": "Demo sample dataset illustrating fulfillment bottlenecks and regional delivery volume trends.",
-        "default_config_json": '{"growthRate": 0.10, "attritionRate": 0.03, "targetSector": "Logistics", "isSample": true}'
+        "name": "Operations & Logistics (Sample Dataset)",
+        "description": "Demo sample dataset (36 orders) covering delivery transit time, order value, dispatch fees, ratings, regions, categories, statuses, and dates.",
+        "default_config_json": '{"growthRate": 0.0, "attritionRate": 0.0, "targetSector": "Logistics", "templateKey": "operations_logistics", "isSample": true, "sampleRows": 36}'
     },
     "security_auditor.csv": {
-        "name": "Security Auditor Compliance (Sample Dataset)",
-        "description": "Demo sample dataset illustrating risk validation pass rates and compliance audit discrepancies.",
-        "default_config_json": '{"growthRate": 0.18, "attritionRate": 0.12, "targetSector": "Compliance", "isSample": true}'
+        "name": "Compliance & Governance (Sample Dataset)",
+        "description": "Demo sample dataset (36 audits) covering pass rates, scanning confidence, flagged incidents, response times, zones, check types, statuses, and dates.",
+        "default_config_json": '{"growthRate": 0.0, "attritionRate": 0.0, "targetSector": "Compliance", "templateKey": "compliance_audit", "isSample": true, "sampleRows": 36}'
     },
     "retail_sales_demo.csv": {
-        "name": "Retail Sales (Sample Dataset)",
-        "description": "Demo sample dataset illustrating regional retail revenue, margin, and transaction streams.",
-        "default_config_json": '{"growthRate": 0.22, "attritionRate": 0.07, "targetSector": "Commercial Revenue", "isSample": true}'
+        "name": "Commercial Sales & Performance (Sample Dataset)",
+        "description": "Demo sample dataset (36 invoices) covering revenue, gross income, tax, unit price, quantities, ratings, branches, product lines, customer types, and dates.",
+        "default_config_json": '{"growthRate": 0.0, "attritionRate": 0.0, "targetSector": "Commercial Revenue", "templateKey": "commercial_revenue", "isSample": true, "sampleRows": 36}'
     },
     "saas_churn_demo.csv": {
         "name": "SaaS Enterprise Churn (Sample Dataset)",
         "description": "Demo sample dataset illustrating monthly recurring charges, tenure, support tickets, and churn metrics.",
-        "default_config_json": '{"growthRate": 0.25, "attritionRate": 0.08, "targetSector": "SaaS Enterprise", "isSample": true}'
+        "default_config_json": '{"growthRate": 0.0, "attritionRate": 0.0, "targetSector": "SaaS Enterprise", "isSample": true}'
     }
 }
 
@@ -76,20 +76,20 @@ async def init_db() -> None:
     try:
         if os.path.exists(templates_dir):
             async with engine.begin() as conn:
-                result = await conn.execute(text("SELECT name, sample_csv_path FROM templates;"))
-                existing = {(row[0], row[1]) for row in result.all()}
+                result = await conn.execute(text("SELECT id, name, description, sample_csv_path, default_config_json FROM templates;"))
+                existing = result.all()
 
                 for file in sorted(os.listdir(templates_dir)):
                     if file.endswith(".csv") and file in TEMPLATES_METADATA:
                         meta = TEMPLATES_METADATA[file]
                         sample_path = f"storage/templates/{file}"
 
-                        exists_in_db = any(
-                            name == meta["name"] or os.path.basename(path.replace("\\", "/")) == file
-                            for name, path in existing
+                        matched = next(
+                            (row for row in existing if os.path.basename((row[3] or "").replace("\\", "/")) == file),
+                            None,
                         )
 
-                        if not exists_in_db:
+                        if matched is None:
                             logger.info(f"Seeding sample template: {meta['name']} from {file}...")
                             await conn.execute(
                                 text(
@@ -101,6 +101,22 @@ async def init_db() -> None:
                                     "description": meta["description"],
                                     "sample_csv_path": sample_path,
                                     "default_config_json": meta["default_config_json"]
+                                }
+                            )
+                        elif matched[1] != meta["name"] or matched[2] != meta["description"] or matched[4] != meta["default_config_json"]:
+                            # Idempotent non-destructive refresh of catalog metadata only (never modifies cloned datasets)
+                            await conn.execute(
+                                text(
+                                    "UPDATE templates SET name = :name, description = :description, "
+                                    "sample_csv_path = :sample_csv_path, default_config_json = :default_config_json "
+                                    "WHERE id = :id;"
+                                ),
+                                {
+                                    "id": matched[0],
+                                    "name": meta["name"],
+                                    "description": meta["description"],
+                                    "sample_csv_path": sample_path,
+                                    "default_config_json": meta["default_config_json"],
                                 }
                             )
                 logger.info("Marketplace sample template seeding completed.")

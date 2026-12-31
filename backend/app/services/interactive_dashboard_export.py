@@ -102,6 +102,7 @@ def _build_default_charts(
     charts: List[Dict[str, Any]] = []
     num1 = num_cols[0] if len(num_cols) >= 1 else None
     num2 = num_cols[1] if len(num_cols) >= 2 else None
+    num3 = num_cols[2] if len(num_cols) >= 3 else None
     dt1 = dt_cols[0] if len(dt_cols) >= 1 else None
     cat1 = cat_cols[0] if len(cat_cols) >= 1 else None
     cat2 = cat_cols[1] if len(cat_cols) >= 2 else cat1
@@ -150,6 +151,20 @@ def _build_default_charts(
             "smooth": False,
             "source": "default",
         })
+    if dt1 and num2:
+        charts.append({
+            "id": "auto-area-trend",
+            "title": f"Average {_humanize(num2)} Over Time",
+            "type": "area",
+            "x": dt1,
+            "y": num2,
+            "agg": "mean",
+            "palette": "teal",
+            "showLabels": False,
+            "showGrid": True,
+            "smooth": True,
+            "source": "default",
+        })
     if num1 and num2:
         charts.append({
             "id": "auto-scatter",
@@ -175,6 +190,20 @@ def _build_default_charts(
             "palette": "distinct",
             "showLabels": True,
             "showGrid": False,
+            "smooth": False,
+            "source": "default",
+        })
+    if len(charts) < 6 and cat1 and num3:
+        charts.append({
+            "id": "auto-cat-tertiary",
+            "title": f"Average {_humanize(num3)} by {_humanize(cat1)}",
+            "type": "bar",
+            "x": cat1,
+            "y": num3,
+            "agg": "mean",
+            "palette": "emerald",
+            "showLabels": True,
+            "showGrid": True,
             "smooth": False,
             "source": "default",
         })

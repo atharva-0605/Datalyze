@@ -1,6 +1,37 @@
-Visitor_ID,Pass_Rate,Scanning_Confidence,Fake_Credential_Flag,Check_In_Timestamp
-VIS-301,0.98,0.95,0,2026-03-01 08:30:00
-VIS-302,0.85,0.72,0,2026-03-01 09:15:00
-VIS-303,0.30,0.45,1,2026-03-01 10:00:00
-VIS-304,1.00,0.99,0,2026-03-01 11:20:00
-VIS-305,0.50,0.60,1,2026-03-01 12:45:00
+Audit_ID,Check_Date,Facility_Zone,Check_Type,Compliance_Status,Pass_Rate,Scanning_Confidence,Incidents_Flagged,Response_Time_Sec
+AUD-3001,2026-01-05,Main Lobby,Badge Scan,Review Required,0.86,0.79,1,4.7
+AUD-3002,2026-01-08,Server Room,Vehicle Gate,Passed,0.98,0.99,0,3.3
+AUD-3003,2026-01-11,Loading Bay,Visitor Pass,Escalated,0.69,0.72,3,9.2
+AUD-3004,2026-01-14,Lab Wing,Biometric,Review Required,0.83,0.77,1,6.1
+AUD-3005,2026-01-17,Main Lobby,Badge Scan,Review Required,0.81,0.72,1,5.9
+AUD-3006,2026-01-20,Server Room,Vehicle Gate,Review Required,0.88,0.88,1,4.1
+AUD-3007,2026-01-23,Loading Bay,Visitor Pass,Escalated,0.75,0.65,3,7.3
+AUD-3008,2026-01-26,Lab Wing,Biometric,Review Required,0.79,0.81,1,5.6
+AUD-3009,2026-01-29,Main Lobby,Badge Scan,Escalated,0.77,0.7,4,8.4
+AUD-3010,2026-02-01,Server Room,Vehicle Gate,Passed,0.99,0.98,0,3.1
+AUD-3011,2026-02-04,Loading Bay,Visitor Pass,Review Required,0.8,0.73,1,5.5
+AUD-3012,2026-02-07,Lab Wing,Biometric,Review Required,0.87,0.81,1,5.6
+AUD-3013,2026-02-10,Main Lobby,Badge Scan,Review Required,0.84,0.77,1,5.0
+AUD-3014,2026-02-13,Server Room,Vehicle Gate,Review Required,0.89,0.85,1,6.2
+AUD-3015,2026-02-16,Loading Bay,Visitor Pass,Escalated,0.72,0.71,3,7.0
+AUD-3016,2026-02-19,Lab Wing,Biometric,Passed,0.93,0.83,0,3.8
+AUD-3017,2026-02-22,Main Lobby,Badge Scan,Review Required,0.82,0.74,1,7.0
+AUD-3018,2026-02-25,Server Room,Vehicle Gate,Passed,1.0,0.99,0,2.8
+AUD-3019,2026-02-28,Loading Bay,Visitor Pass,Review Required,0.79,0.83,1,8.0
+AUD-3020,2026-03-03,Lab Wing,Biometric,Review Required,0.83,0.86,1,7.4
+AUD-3021,2026-03-06,Main Lobby,Badge Scan,Review Required,0.78,0.8,1,5.9
+AUD-3022,2026-03-09,Server Room,Vehicle Gate,Passed,0.92,0.86,0,5.7
+AUD-3023,2026-03-12,Loading Bay,Visitor Pass,Escalated,0.73,0.7,2,7.5
+AUD-3024,2026-03-15,Lab Wing,Biometric,Review Required,0.87,0.87,1,5.2
+AUD-3025,2026-03-18,Main Lobby,Badge Scan,Review Required,0.79,0.81,1,6.9
+AUD-3026,2026-03-21,Server Room,Vehicle Gate,Passed,0.95,0.84,0,4.4
+AUD-3027,2026-03-24,Loading Bay,Visitor Pass,Escalated,0.75,0.75,2,6.9
+AUD-3028,2026-03-27,Lab Wing,Biometric,Review Required,0.79,0.74,1,6.6
+AUD-3029,2026-03-30,Main Lobby,Badge Scan,Passed,0.94,0.96,0,4.4
+AUD-3030,2026-04-02,Server Room,Vehicle Gate,Review Required,0.84,0.85,1,4.8
+AUD-3031,2026-04-05,Loading Bay,Visitor Pass,Review Required,0.84,0.75,1,6.7
+AUD-3032,2026-04-08,Lab Wing,Biometric,Review Required,0.86,0.82,1,6.2
+AUD-3033,2026-04-11,Main Lobby,Badge Scan,Escalated,0.76,0.67,4,8.6
+AUD-3034,2026-04-14,Server Room,Vehicle Gate,Passed,0.91,0.79,0,5.1
+AUD-3035,2026-04-17,Loading Bay,Visitor Pass,Review Required,0.84,0.73,1,6.9
+AUD-3036,2026-04-20,Lab Wing,Biometric,Review Required,0.87,0.75,1,6.5

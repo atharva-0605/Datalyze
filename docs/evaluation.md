@@ -11,24 +11,25 @@ The test suite covers:
 - Statistical calculations, forecasting, clustering, and drift detection.
 - AI intent validation, grounded responses, and error handling.
 - Authentication, role-based access, and workspace isolation.
-- Report generation and offline dashboard exports.
+- Report generation, direct PDF/HTML & PPTX builder, archival, and offline dashboard exports.
+- Email provider abstraction (local Gmail SMTP and optional Brevo HTTPS API), fail-closed `EMAIL_ALLOWED_RECIPIENTS` allowlist, and concurrency-safe daily quotas and duplicate-send guards.
 - Database migrations, storage quotas, and deployment configuration.
 
 ## Test Results
 
 | Check | Result |
 | --- | --- |
-| Earlier full backend regression suite | 72 passed |
-| Final deployment tests | 7/7 passed |
-| Repository cleanup regression tests | 31/31 passed |
-| TypeScript and frontend build | Passed |
+| Full backend regression suite (single sequential run) | 79 passed, 0 failed |
+| Phase 6.2.1 email provider, allowlist & concurrency tests | Included in 79/79 |
+| TypeScript (`tsc`) and frontend production build | Passed |
+| Local browser UI verification (4 templates × 6 charts, Insights & Reports, Integrations) | Passed |
 | Python dependency check | Passed |
 | Neon PostgreSQL migrations and persistence | Passed |
 | Supabase Storage operations | Passed |
 | Render Docker build and startup | Passed |
 | Production liveness check | HTTP 200 |
 
-The test counts represent separate runs and may include overlapping tests. The full regression suite was last run before the final deployment corrections.
+The full backend regression suite (`79 passed, 0 failed`, `201s`) was executed sequentially against isolated temporary SQLite databases and mocked AI/email providers. Local browser verification confirmed all four sample templates (`Operations & Logistics`, `Commercial Sales & Performance`, `Compliance & Governance`, `Productivity & Time Tracking`) clone and render 6/6 populated Recharts visualizations, KPI cards, interactive filters, and HTML export, and confirmed direct Insights & Reports generation (PDF/HTML fallback and PPTX), persistence across refresh, and downloads.
 
 ## Evaluation Methodology
 
@@ -94,6 +95,7 @@ npm run build
 
 ## Limitations
 
-- Full end-to-end testing on the hosted application is still pending.
+- Full end-to-end testing on the hosted Render deployment is still pending (including live Brevo HTTPS delivery after configuring a verified sender and `EMAIL_ALLOWED_RECIPIENTS`).
+- Public registration does not verify email ownership; outbound email digests are restricted to addresses explicitly listed in `EMAIL_ALLOWED_RECIPIENTS`.
 - Forecasting and clustering results depend on dataset quality and characteristics.
 - Native PDF generation requires system dependencies; HTML fallback is available.

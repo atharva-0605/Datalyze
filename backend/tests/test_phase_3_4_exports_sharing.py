@@ -284,9 +284,13 @@ async def test_smtp_digest_delivery_duplicate_guard_and_ssrf_integrations(phase3
         assert r_unconf.status_code == 503
 
         # 4. Mocked SMTP acceptance -> 200, second identical send within 10 min -> 409 Conflict
+        from unittest.mock import AsyncMock
+        monkeypatch.setattr(settings, "EMAIL_ENABLED", True)
+        monkeypatch.setattr(settings, "EMAIL_PROVIDER", "smtp")
         monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.com")
         monkeypatch.setattr(settings, "SMTP_FROM", "noreply@example.com")
-        with patch("app.api.v1.endpoints.integrations.send_smtp_email") as mock_send:
+        monkeypatch.setattr(settings, "EMAIL_ALLOWED_RECIPIENTS", "user@example.com,other@example.com")
+        with patch("app.api.v1.endpoints.integrations.send_email_digest", new_callable=AsyncMock, return_value={"provider": "smtp", "message_id": None}) as mock_send:
             ok1 = await client.post("/api/v1/integrations/trigger-digest", headers=headers, json={"frequency": "Weekly", "recipient_email": "user@example.com"})
             assert ok1.status_code == 200, ok1.text
             assert ok1.json()["status"] == "accepted"
@@ -298,7 +302,7 @@ async def test_smtp_digest_delivery_duplicate_guard_and_ssrf_integrations(phase3
             assert mock_send.call_count == 1
 
         # 5. SMTP failure -> 502 and persisted as failed (never fake success)
-        with patch("app.api.v1.endpoints.integrations.send_smtp_email", side_effect=RuntimeError("SMTP auth failed")):
+        with patch("app.api.v1.endpoints.integrations.send_email_digest", new_callable=AsyncMock, side_effect=RuntimeError("SMTP auth failed")):
             fail = await client.post("/api/v1/integrations/trigger-digest", headers=headers, json={"frequency": "Daily", "recipient_email": "other@example.com"})
             assert fail.status_code == 502
 

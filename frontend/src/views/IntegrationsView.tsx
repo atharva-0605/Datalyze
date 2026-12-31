@@ -24,12 +24,30 @@ interface IntegrationConfig {
 
 interface SmtpStatus {
   enabled?: boolean;
+  provider?: string;
   configured: boolean;
   host_configured: boolean;
   port: number;
   auth_configured: boolean;
   sender_configured: boolean;
+  recipient_policy?: string;
+  allowlist_configured?: boolean;
+  allowlist_count?: number;
   note: string;
+  quotas?: {
+    user_per_day: number;
+    workspace_per_day: number;
+    global_per_day: number;
+  };
+  usage?: {
+    user_used: number;
+    user_limit: number;
+    workspace_used: number;
+    workspace_limit: number;
+    global_used: number;
+    global_limit: number;
+    exceeded?: string | null;
+  };
 }
 
 export const IntegrationsView: React.FC = () => {
@@ -184,19 +202,20 @@ export const IntegrationsView: React.FC = () => {
   const emailActive = emailItem ? emailItem.is_active === 1 : false;
 
   const emailDisabledOnHost = smtpStatus?.enabled === false;
+  const providerName = smtpStatus?.provider === 'brevo' ? 'Brevo HTTPS' : 'SMTP';
   const statusBadgeLabel = emailDisabledOnHost
     ? 'Email Disabled on Host'
     : !smtpStatus?.configured
-    ? 'Email Not Configured'
+    ? `${providerName} Not Configured`
     : smtpCheckState === 'authenticated'
-    ? `Email Connected (Port ${smtpStatus.port})`
+    ? `${providerName} Verified`
     : smtpCheckState === 'auth_failed'
-    ? `Email Auth Failed (Port ${smtpStatus.port})`
+    ? `${providerName} Auth Failed`
     : smtpCheckState === 'disconnected'
-    ? `Email Disconnected (Port ${smtpStatus.port})`
+    ? `${providerName} Disconnected`
     : smtpCheckState === 'failed'
-    ? `Email Error (Port ${smtpStatus.port})`
-    : `Email Configured — Not Tested (Port ${smtpStatus.port})`;
+    ? `${providerName} Error`
+    : `${providerName} Configured — Not Tested`;
 
   return (
     <div className="space-y-6 max-w-2xl mx-auto p-4 md:p-8 font-sans">
@@ -269,12 +288,21 @@ export const IntegrationsView: React.FC = () => {
                   </span>
                 </div>
                 <p className="text-[11px] text-[#64748B]">
-                  {emailDisabledOnHost
-                    ? smtpStatus?.note || 'Email digest delivery is disabled on this hosted deployment.'
-                    : smtpStatus?.configured
-                    ? 'Mail server settings are configured. Test the connection or send a digest manually — server acceptance does not guarantee inbox delivery.'
-                    : 'Mail server credentials are not configured on the server yet.'}
+                  {emailDisabledOnHost || !smtpStatus?.configured
+                    ? smtpStatus?.note || 'Email digest delivery is not configured on this server.'
+                    : smtpStatus?.allowlist_configured === false
+                    ? smtpStatus.note
+                    : smtpStatus?.provider === 'brevo'
+                    ? 'Brevo HTTPS API is configured. Recipients must be explicitly approved in EMAIL_ALLOWED_RECIPIENTS. API acceptance does not guarantee inbox delivery.'
+                    : 'Mail server settings are configured. Recipients must be explicitly approved in EMAIL_ALLOWED_RECIPIENTS. Server acceptance does not guarantee inbox delivery.'}
                 </p>
+                {smtpStatus?.usage && !emailDisabledOnHost && (
+                  <p className="text-[11px] text-slate-500">
+                    24h quota used: {smtpStatus.usage.user_used}/{smtpStatus.usage.user_limit} user ·{' '}
+                    {smtpStatus.usage.workspace_used}/{smtpStatus.usage.workspace_limit} workspace ·{' '}
+                    {smtpStatus.usage.global_used}/{smtpStatus.usage.global_limit} global
+                  </p>
+                )}
               </div>
             </div>
             {emailExists && canManageMembers && (
@@ -295,11 +323,14 @@ export const IntegrationsView: React.FC = () => {
               <input
                 type="email"
                 disabled={!canManageMembers}
-                placeholder="recipient@example.com"
+                placeholder="member@example.com"
                 value={emailRecipient}
                 onChange={(e) => setEmailRecipient(e.target.value)}
                 className="w-full bg-white border border-slate-300 text-[#0F172A] rounded-lg px-3 py-2 focus:outline-none focus:border-[#059669] focus:ring-2 focus:ring-[#059669]/20"
               />
+              <span className="text-[11px] text-[#64748B] block pt-0.5">
+                For security, digests can only be sent to addresses explicitly approved in server EMAIL_ALLOWED_RECIPIENTS settings (account email ownership is not verified on registration).
+              </span>
             </label>
             <label className="block space-y-1">
               <span className="font-semibold text-slate-700">Digest Label (Manual Send Only)</span>
@@ -323,7 +354,7 @@ export const IntegrationsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleSendDigestNow}
-                  disabled={!canManageMembers || emailDisabledOnHost || !smtpStatus?.configured || !emailRecipient.trim() || sendingDigest}
+                  disabled={!canManageMembers || emailDisabledOnHost || !smtpStatus?.configured || smtpStatus?.allowlist_configured === false || !emailRecipient.trim() || sendingDigest}
                   className="flex items-center space-x-1.5 px-3.5 py-2 bg-[#0D9488] hover:bg-[#0F766E] disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-lg text-xs font-semibold cursor-pointer"
                 >
                   {sendingDigest ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}

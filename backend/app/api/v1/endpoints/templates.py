@@ -57,48 +57,23 @@ async def list_templates(
     """
     templates_dir = str(get_storage_root() / "templates")
 
-    TEMPLATES_METADATA = {
-        "student_productivity.csv": {
-            "name": "Student Productivity (Sample Dataset)",
-            "description": "Demo sample dataset illustrating student milestone time allocation, productivity metrics, and focus velocity streaks.",
-            "default_config_json": '{"growthRate": 0.15, "attritionRate": 0.05, "targetSector": "Productivity", "isSample": true}'
-        },
-        "food_delivery.csv": {
-            "name": "Food Delivery Operations (Sample Dataset)",
-            "description": "Demo sample dataset illustrating fulfillment bottlenecks and regional delivery volume trends.",
-            "default_config_json": '{"growthRate": 0.10, "attritionRate": 0.03, "targetSector": "Logistics", "isSample": true}'
-        },
-        "security_auditor.csv": {
-            "name": "Security Auditor Compliance (Sample Dataset)",
-            "description": "Demo sample dataset illustrating risk validation pass rates and compliance audit discrepancies.",
-            "default_config_json": '{"growthRate": 0.18, "attritionRate": 0.12, "targetSector": "Compliance", "isSample": true}'
-        },
-        "retail_sales_demo.csv": {
-            "name": "Retail Sales (Sample Dataset)",
-            "description": "Demo sample dataset illustrating regional retail revenue, margin, and transaction streams.",
-            "default_config_json": '{"growthRate": 0.22, "attritionRate": 0.07, "targetSector": "Commercial Revenue", "isSample": true}'
-        },
-        "saas_churn_demo.csv": {
-            "name": "SaaS Enterprise Churn (Sample Dataset)",
-            "description": "Demo sample dataset illustrating monthly recurring charges, tenure, support tickets, and churn metrics.",
-            "default_config_json": '{"growthRate": 0.25, "attritionRate": 0.08, "targetSector": "SaaS Enterprise", "isSample": true}'
-        }
-    }
+    from app.database_init import TEMPLATES_METADATA
 
     try:
         if os.path.exists(templates_dir):
             # Fetch existing
             res = await db.execute(select(Template))
             existing_records = res.scalars().all()
-            existing_paths = {os.path.basename(t.sample_csv_path) for t in existing_records}
-            
-            # Scan files and insert missing
-            files = os.listdir(templates_dir)
+            existing_by_file = {os.path.basename((t.sample_csv_path or "").replace("\\", "/")): t for t in existing_records}
+
+            # Scan files: insert missing or non-destructively refresh catalog metadata (cloned datasets stay untouched)
+            files = sorted(os.listdir(templates_dir))
             changed = False
             for file in files:
                 if file.endswith(".csv") and file in TEMPLATES_METADATA:
-                    if file not in existing_paths:
-                        meta = TEMPLATES_METADATA[file]
+                    meta = TEMPLATES_METADATA[file]
+                    existing = existing_by_file.get(file)
+                    if existing is None:
                         db_template = Template(
                             name=meta["name"],
                             description=meta["description"],
@@ -106,6 +81,16 @@ async def list_templates(
                             default_config_json=meta["default_config_json"]
                         )
                         db.add(db_template)
+                        changed = True
+                    elif (
+                        existing.name != meta["name"]
+                        or existing.description != meta["description"]
+                        or existing.default_config_json != meta["default_config_json"]
+                    ):
+                        existing.name = meta["name"]
+                        existing.description = meta["description"]
+                        existing.sample_csv_path = f"storage/templates/{file}"
+                        existing.default_config_json = meta["default_config_json"]
                         changed = True
             if changed:
                 await db.commit()

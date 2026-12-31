@@ -836,7 +836,60 @@ export const DashboardView: React.FC = () => {
     return planned;
   };
 
-  const getInitialConfigs = (_key: string, columns: string[], colMeta?: Record<string, any>): CustomChartConfig[] => {
+  const getTemplateBlueprint = (
+    tKey: string,
+    columns: string[]
+  ): CustomChartConfig[] => {
+    const colSet = new Set(columns);
+    const keepValid = (list: CustomChartConfig[]) =>
+      list.filter((c) => colSet.has(c.xAxisColumn) && colSet.has(c.yAxisColumn));
+
+    if (tKey === 'operations_logistics') {
+      return keepValid([
+        { chartId: 'ops-transit-trend', chartType: 'Line', xAxisColumn: 'Date', yAxisColumn: 'Transit_Time_Min', aggregation: 'mean', title: 'Average Transit Time (min) Over Time' },
+        { chartId: 'ops-value-region', chartType: 'Bar', xAxisColumn: 'Region', yAxisColumn: 'Order_Value', aggregation: 'sum', title: 'Total Order Value by Region' },
+        { chartId: 'ops-transit-cat', chartType: 'Bar', xAxisColumn: 'Culinary_Category', yAxisColumn: 'Transit_Time_Min', aggregation: 'mean', title: 'Average Transit Time (min) by Category' },
+        { chartId: 'ops-status-share', chartType: 'Donut Ring Chart', xAxisColumn: 'Delivery_Status', yAxisColumn: 'Delivery_Status', aggregation: 'count', title: 'Order Share by Delivery Status' },
+        { chartId: 'ops-fee-trend', chartType: 'Smooth Area', xAxisColumn: 'Date', yAxisColumn: 'Dispatch_Fee', aggregation: 'sum', title: 'Dispatch Fees Over Time' },
+        { chartId: 'ops-transit-rating', chartType: 'Scatter-Heatmap Grid', xAxisColumn: 'Transit_Time_Min', yAxisColumn: 'Customer_Rating', aggregation: 'none', title: 'Transit Time (min) vs Customer Rating' },
+      ]);
+    }
+    if (tKey === 'commercial_revenue') {
+      return keepValid([
+        { chartId: 'rev-trend', chartType: 'Smooth Area', xAxisColumn: 'Date', yAxisColumn: 'Total_Revenue', aggregation: 'sum', title: 'Total Revenue Over Time' },
+        { chartId: 'rev-product', chartType: 'Bar', xAxisColumn: 'Product_Line', yAxisColumn: 'Total_Revenue', aggregation: 'sum', title: 'Revenue by Product Line' },
+        { chartId: 'rev-city', chartType: 'Bar', xAxisColumn: 'City', yAxisColumn: 'Gross_Income', aggregation: 'sum', title: 'Gross Income by City' },
+        { chartId: 'rev-customer-share', chartType: 'Donut Ring Chart', xAxisColumn: 'Customer_Type', yAxisColumn: 'Customer_Type', aggregation: 'count', title: 'Invoices by Customer Type' },
+        { chartId: 'rev-qty-trend', chartType: 'Line', xAxisColumn: 'Date', yAxisColumn: 'Quantity', aggregation: 'sum', title: 'Units Sold Over Time' },
+        { chartId: 'rev-price-rating', chartType: 'Scatter-Heatmap Grid', xAxisColumn: 'Unit_Price', yAxisColumn: 'Rating', aggregation: 'none', title: 'Unit Price vs Customer Rating' },
+      ]);
+    }
+    if (tKey === 'compliance_audit') {
+      return keepValid([
+        { chartId: 'cmp-pass-trend', chartType: 'Line', xAxisColumn: 'Check_Date', yAxisColumn: 'Pass_Rate', aggregation: 'mean', title: 'Average Pass Rate Over Time' },
+        { chartId: 'cmp-incidents-zone', chartType: 'Bar', xAxisColumn: 'Facility_Zone', yAxisColumn: 'Incidents_Flagged', aggregation: 'sum', title: 'Flagged Incidents by Facility Zone' },
+        { chartId: 'cmp-resp-type', chartType: 'Bar', xAxisColumn: 'Check_Type', yAxisColumn: 'Response_Time_Sec', aggregation: 'mean', title: 'Average Response Time (s) by Check Type' },
+        { chartId: 'cmp-status-share', chartType: 'Donut Ring Chart', xAxisColumn: 'Compliance_Status', yAxisColumn: 'Compliance_Status', aggregation: 'count', title: 'Audit Share by Compliance Status' },
+        { chartId: 'cmp-conf-trend', chartType: 'Smooth Area', xAxisColumn: 'Check_Date', yAxisColumn: 'Scanning_Confidence', aggregation: 'mean', title: 'Scanning Confidence Over Time' },
+        { chartId: 'cmp-conf-pass', chartType: 'Scatter-Heatmap Grid', xAxisColumn: 'Scanning_Confidence', yAxisColumn: 'Pass_Rate', aggregation: 'none', title: 'Scanning Confidence vs Pass Rate' },
+      ]);
+    }
+    if (tKey === 'productivity_time') {
+      return keepValid([
+        { chartId: 'prd-hours-trend', chartType: 'Smooth Area', xAxisColumn: 'Date', yAxisColumn: 'Study_Hours', aggregation: 'sum', title: 'Study Hours Over Time' },
+        { chartId: 'prd-tasks-subject', chartType: 'Bar', xAxisColumn: 'Subject_Area', yAxisColumn: 'Tasks_Completed', aggregation: 'sum', title: 'Tasks Completed by Subject Area' },
+        { chartId: 'prd-focus-mode', chartType: 'Bar', xAxisColumn: 'Study_Mode', yAxisColumn: 'Focus_Score', aggregation: 'mean', title: 'Average Focus Score by Study Mode' },
+        { chartId: 'prd-priority-share', chartType: 'Donut Ring Chart', xAxisColumn: 'Priority_Level', yAxisColumn: 'Priority_Level', aggregation: 'count', title: 'Sessions by Priority Level' },
+        { chartId: 'prd-velocity-trend', chartType: 'Line', xAxisColumn: 'Date', yAxisColumn: 'Velocity_Index', aggregation: 'mean', title: 'Velocity Index Over Time' },
+        { chartId: 'prd-hours-focus', chartType: 'Scatter-Heatmap Grid', xAxisColumn: 'Study_Hours', yAxisColumn: 'Focus_Score', aggregation: 'none', title: 'Study Hours vs Focus Score' },
+      ]);
+    }
+    return [];
+  };
+
+  const getInitialConfigs = (key: string, columns: string[], colMeta?: Record<string, any>): CustomChartConfig[] => {
+    const bp = getTemplateBlueprint(key, columns);
+    if (bp.length >= 5) return bp;
     return planDefaultCharts(columns, colMeta || activeDataset?.health_report?.columns || {});
   };
 
@@ -1867,7 +1920,7 @@ export const DashboardView: React.FC = () => {
         ? 'none'
         : chartType === 'Donut Ring Chart' && !isNumY
         ? 'count'
-        : chartType === 'Line' || chartType === 'Smooth Area'
+        : chartType === 'Line' || chartType === 'Smooth Area' || chartType === 'Area'
         ? 'sum'
         : isNumY
         ? 'sum'
@@ -1978,6 +2031,7 @@ export const DashboardView: React.FC = () => {
             </LineChart>
           </ResponsiveContainer>
         );
+      case 'Area':
       case 'Smooth Area':
         return (
           <ResponsiveContainer width="100%" height="100%">
